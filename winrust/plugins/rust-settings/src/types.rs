@@ -34,6 +34,8 @@ pub(crate) enum Row {
     Optional(String, String, bool),
     /// One row of the style gallery; like `Arrange`, every row draws its part of a two-row line of cards.
     Styles(u8),
+    /// One row of the looks of the Glass style, like `Styles`.
+    Glasses(u8),
     /// The colour circles, over two rows.
     Swatches(u8),
     /// One of the four slots of the wallpaper's picture, drawn like `Arrange`.
@@ -86,6 +88,8 @@ pub(crate) enum Op {
     Hz,
     Mute,
     MicMute,
+    Frames,  // the glass style on every program's window
+    Corners, // round corners like the taskbar's on every program's window
     Orient,
     Scale,
     Hdr,
@@ -282,6 +286,7 @@ pub(crate) enum Act {
     Cmd(Cmd),
     Arr(i32, i32),
     Gallery(i32, u8), // x and the gallery row
+    Glass(i32, u8),
     Swatch(i32),
     Wifi(wifi::Net),
     Adapter(String),

@@ -66,11 +66,16 @@ unsafe fn load(h: HWND) {
 
 unsafe fn restyle(h: HWND) {
     let scale = ss(|s| s.scale);
-    let font = |px: i32, weight: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, wide(face).as_ptr()) as isize;
+    let font = |px: i32, weight: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, winrust_common::style::text_quality() as _, 0, wide(face).as_ptr()) as isize;
     let (face, icons) = (ui_face(), winrust_common::style::icon_face());
-    let fonts = vec![font(30, 700, face), font(17, 600, face), font(13, 400, face), font(12, 400, face), font(24, 400, icons), font(13, 400, icons), font(13, 600, face)];
+    let fonts = if frosted() { vec![font(24, 600, face), font(16, 600, face), font(15, 400, face), font(13, 400, face), font(22, 400, icons), font(14, 400, icons), font(15, 600, face)] } else { vec![font(30, 700, face), font(17, 600, face), font(13, 400, face), font(12, 400, face), font(24, 400, icons), font(13, 400, icons), font(13, 600, face)] };
     for f in ss(|s| std::mem::replace(&mut s.fonts, fonts)) {
         DeleteObject(f as _);
+    }
+    winrust_common::glass::dress(h);
+    if frosted() {
+        winrust_common::icons::apply(h, 1);
+        return;
     }
     let (round, dark, border) = (if style().square() { 1i32 } else { 2i32 }, !style().light() as i32, rgb(c_border()) as i32);
     DwmSetWindowAttribute(h, 33, &round as *const _ as _, 4);

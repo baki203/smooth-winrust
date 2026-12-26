@@ -12,7 +12,7 @@ pub(super) fn label(row: &Row) -> Option<&str> {
         Row::Wifi(n, _) => Some(&n.ssid),
         Row::Menu(e) => Some(&e.name),
         Row::Optional(_, title, _) => Some(title),
-        Row::Arrange(_) | Row::Styles(_) | Row::Swatches(_) | Row::Preview(_) => None,
+        Row::Arrange(_) | Row::Styles(_) | Row::Glasses(_) | Row::Swatches(_) | Row::Preview(_) => None,
     }
 }
 

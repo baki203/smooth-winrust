@@ -6,9 +6,15 @@ use windows_sys::Win32::{
 };
 use winrust_common::style::{self, pal};
 
-pub(super) fn draw_menu(d: &DRAWITEMSTRUCT) {
+/// A row of our menus as the shared Glass menus have it.
+fn row(text: &str, checked: bool) -> winrust_common::glass::menu::Row {
+    winrust_common::glass::menu::Row { text: text.replace('&', "&&"), checked, line: text.is_empty(), air: text == super::AIR, off: text == super::AIR, ..Default::default() }
+}
+
+pub(super) fn draw_menu(h: HWND, d: &DRAWITEMSTRUCT) {
     let p = pal();
     let (text, gutter) = MENU.with_borrow(|m| m.get(d.itemData).cloned()).unwrap_or_default();
+    if glass() { return unsafe { winrust_common::glass::menu::paint(h, d, &row(&text, d.itemState & ODS_CHECKED != 0)) }; }
     let hot = d.itemState & (ODS_SELECTED | ODS_HOTLIGHT) != 0;
     let checked = d.itemState & ODS_CHECKED != 0;
     fill(d.hDC, &d.rcItem, if hot { p.hover } else { p.bg });
@@ -29,6 +35,10 @@ pub(super) fn draw_menu(d: &DRAWITEMSTRUCT) {
 
 pub(super) fn measure_menu(h: HWND, m: &mut MEASUREITEMSTRUCT) {
     let (text, gutter) = MENU.with_borrow(|v| v.get(m.itemData).cloned()).unwrap_or_default();
+    if glass() {
+        (m.itemWidth, m.itemHeight) = unsafe { winrust_common::glass::menu::size(h, &row(&text, false)) };
+        return;
+    }
     let expanded = text.replace('\t', "    ");
     let (cx, cy) = unsafe {
         let dc = GetDC(h);
@@ -58,6 +68,7 @@ pub(super) fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
     let radius = if style::style().square() { 0 } else { px(12) };
     let mix = crate::anim::mix;
     let caption = text(h);
+    if glass() { return glass_button(c, kind, &caption, level, pressed, active); }
     unsafe { SelectObject(c.hdc, send(h, WM_GETFONT, 0, 0) as HFONT) };
     match kind {
         KIND_TAB => {
@@ -105,6 +116,39 @@ pub(super) fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
     Some(CDRF_SKIPDEFAULT as LRESULT)
 }
 
+/// The Glass style's buttons: tabs as pills in the title row, round symbols, filled pills.
+fn glass_button(c: &NMCUSTOMDRAW, kind: usize, caption: &str, level: f32, pressed: bool, active: bool) -> Option<LRESULT> {
+    use winrust_common::glass::draw::{Look, button};
+    let (p, h, dc, r) = (pal(), c.hdr.hwndFrom, c.hdc, c.rc);
+    let (mix, down) = (crate::anim::mix, if pressed { 1.0 } else { 0.0 });
+    unsafe { SelectObject(dc, send(h, WM_GETFONT, 0, 0) as HFONT) };
+    fill(dc, &r, p.bg);
+    match kind {
+        KIND_TAB => {
+            let back = if active { p.active } else { mix(p.bg, p.hover, level) };
+            if active || level > 0.0 { draw::round(dc, &r, 1, back, None); }
+            let ink = if active { p.text } else { mix(p.dim, p.text, level) };
+            let cross = active || level > 0.0;
+            label(dc, caption, RECT { left: r.left + px(16), right: r.right - px(if cross { 36 } else { 16 }), ..r }, ink, DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+            if cross { draw::glyph(dc, "\u{E8BB}", RECT { left: r.right - px(36), right: r.right - px(8), ..r }, p.dim, 7); }
+        }
+        KIND_FLAT_STRIP => {
+            let t = level.max(down);
+            if t > 0.0 { draw::round(dc, &r, 1, mix(p.bg, if pressed { p.active } else { p.hover }, t), None); }
+            match caption {
+                "+" => draw::glyph(dc, "\u{E710}", r, p.text, 9),
+                "⌄" => draw::glyph(dc, "\u{E70D}", r, p.text, 9),
+                _ => label(dc, caption, r, p.text, DT_CENTER | DT_NOPREFIX),
+            }
+        }
+        _ => unsafe {
+            let look = Look { main: kind == KIND_ACCENT || active, hover: level, press: down, focus: c.uItemState & CDIS_FOCUS != 0 && kind != KIND_FLAT, off: c.uItemState & CDIS_DISABLED != 0 };
+            button(dc, h, r, caption, look)
+        },
+    }
+    Some(CDRF_SKIPDEFAULT as LRESULT)
+}
+
 /// On the list view: its header reports custom draw to the list, not to the main window.
 pub(super) unsafe extern "system" fn header_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_NOTIFY && unsafe { (*(lp as *const NMHDR)).code } == NM_CUSTOMDRAW {
@@ -135,9 +179,11 @@ pub(super) unsafe extern "system" fn header_proc(h: HWND, msg: u32, wp: WPARAM, 
                 it.cchTextMax = 128;
                 send(c.hdr.hwndFrom, HDM_GETITEMW, c.dwItemSpec, &mut it as *mut _ as isize);
                 fill(c.hdc, &c.rc, p.bg);
-                fill(c.hdc, &RECT { left: c.rc.right - 1, ..c.rc }, p.line);
-                fill(c.hdc, &RECT { top: c.rc.bottom - 1, ..c.rc }, p.line);
-                label(c.hdc, &from_w(&b), RECT { left: c.rc.left + px(6), ..c.rc }, p.dim, DT_LEFT | DT_END_ELLIPSIS);
+                if !glass() {
+                    fill(c.hdc, &RECT { left: c.rc.right - 1, ..c.rc }, p.line);
+                    fill(c.hdc, &RECT { top: c.rc.bottom - 1, ..c.rc }, p.line);
+                }
+                label(c.hdc, &from_w(&b), RECT { left: c.rc.left + if !glass() { px(6) } else { px(if c.dwItemSpec == 0 { 16 } else { 8 }) }, ..c.rc }, p.dim, DT_LEFT | DT_END_ELLIPSIS);
                 return CDRF_SKIPDEFAULT as LRESULT;
             }
             _ => {}

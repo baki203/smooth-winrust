@@ -54,7 +54,7 @@ fn main() {
             }
             "audio" => {
                 let tx = audio::start(show("sound"));
-                let _ = tx.send(audio::Cmd::Watch(true));
+                tx.send(audio::Cmd::Watch(true));
                 audio::listen(show("levels"));
                 wait(700);
                 audio::stop_listening();
@@ -65,7 +65,7 @@ fn main() {
             }
             "net" => {
                 let tx = net::start(show("net"));
-                let _ = tx.send(net::Cmd::Scan);
+                tx.send(net::Cmd::Scan);
                 wait(4000);
             }
             "power" => {

@@ -16,6 +16,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     match m {
         WM_PAINT => paint(h, draw_chrome),
         WM_ERASEBKGND => return 1,
+        WM_NCHITTEST if winrust_common::glass::frame::passes(h, lp) => return HTTRANSPARENT as isize, // the title row is the window's
         WM_SIZE => { hide_tip(h); place_edit(h); InvalidateRect(h, ptr::null(), 0); } // the pill and the tabs re-flow: repaint it all
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }
         WM_TIMER if wp == TIP_TIMER => { KillTimer(h, TIP_TIMER); show_tip(h, HOT.get()); }
@@ -28,7 +29,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                     GetClientRect(h, &mut cr);
                     d.x = x;
                     d.slot = tab_gap(&l.tabs, x);
-                    d.outside = x < 0 || x >= cr.right || y < 0 || y >= sc(40);
+                    d.outside = x < 0 || x >= cr.right || y < 0 || y >= sc(tabs_h());
                     // over another explorer window? then that window shows the gap and takes the tab on release
                     let mut sp = POINT { x, y };
                     ClientToScreen(h, &mut sp);
@@ -132,7 +133,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 let l = layout_now();
                 let mut cr: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut cr);
-                let outside = x < 0 || x >= cr.right || y < 0 || y >= sc(40);
+                let outside = x < 0 || x >= cr.right || y < 0 || y >= sc(tabs_h());
                 if outside {
                     // pulled out of the tab bar: the tab opens in a new explorer window
                     if l.tabs.len() > 1 { PostMessageW(GetParent(h), WM_UI, 28, d.from as isize); }
@@ -156,7 +157,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_RBUTTONUP => {
             // unused toolbar space (not a button, a tab or the address pill): the current folder's own menu
             let l = layout_now();
-            if y >= sc(40) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
+            if y >= sc(tabs_h()) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
                 PostMessageW(GetParent(h), WM_UI, 23, 0);
             }
         }
@@ -172,9 +173,9 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_CTLCOLOREDIT => {
             // the address box: white text on the pill's colour
             let dc = wp as HDC;
-            SetTextColor(dc, pal().text);
-            SetBkColor(dc, pill());
-            if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(pill()) as isize); }
+            SetTextColor(dc, winrust_common::glass::raw(pal().text));
+            SetBkColor(dc, field_bg());
+            if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(field_bg()) as isize); }
             return BRUSH.get();
         }
         _ => return DefWindowProcW(h, m, wp, lp),

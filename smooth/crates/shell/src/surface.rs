@@ -858,6 +858,10 @@ impl Surface {
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
+    /// Whether all of it can be painted again without a trace: a running text would start over.
+    pub fn at_rest(&self) -> bool {
+        self.old.is_empty() && self.page.gone.is_empty() && self.page.marquee.is_none() && self.glass.settled(Instant::now())
+    }
     /// A point of the overlay as a point of the page, if it is on this glass.
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))

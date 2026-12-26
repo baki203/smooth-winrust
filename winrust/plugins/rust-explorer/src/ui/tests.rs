@@ -365,6 +365,7 @@ mod new_button_tests {
 
     #[test]
     fn new_button_sits_between_reload_and_the_command_buttons() {
+        if frosted() { return; } // its row looks different: see `glass_look`
         set_dpi(96);
         ST.with_borrow_mut(|st| st.dir = PathBuf::from(r"C:\Users"));
         let l = layout(sc(900), 1);

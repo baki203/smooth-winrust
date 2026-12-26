@@ -115,7 +115,8 @@ fn main() {
     // Без прав администратора диспетчер не закроет защищённые процессы (Malwarebytes и т.п.): перезапускаемся через
     // задачу планировщика — с правами и без UAC. "--tray" передаём файлом: у задачи нет аргументов.
     let tray_flag = store::dir().join("tray.flag");
-    if !sys::is_admin() {
+    let testing = app::layout_log_path().is_some(); // an autotest wants this copy, beside the installed one
+    if !testing && !sys::is_admin() {
         if args.iter().any(|a| a == "--tray") {
             let _ = std::fs::create_dir_all(store::dir());
             let _ = std::fs::write(&tray_flag, "");
@@ -129,7 +130,7 @@ fn main() {
     // открытое окно. Из автозагрузки — молча выходим, чтобы вход в систему не открывал окно сам.
     // Мьютекс берём после перезапуска с правами администратора: иначе его держал бы промежуточный процесс.
     let title = t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器", es: "Administrador de tareas", de: "Task-Manager", fr: "Gestionnaire des tâches", tr: "Görev Yöneticisi", tw: "工作管理員", uk: "Диспетчер завдань");
-    if !single::claim() {
+    if !testing && !single::claim() {
         // consumed here too: a flag left behind would keep every later launch hidden
         let from_tray = sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok();
         if !args.iter().any(|a| a == "--tray") && !from_tray && !tray_flag.exists() {
@@ -146,7 +147,7 @@ fn main() {
         sys::start_real_taskmgr(&fallback_args, true);
     }));
     let hidden = args.iter().any(|a| a == "--tray") || (sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok()); // запуск из автозагрузки: сразу в трей
-    if bring_running_forward(hidden) {
+    if !testing && bring_running_forward(hidden) {
         return; // одно окно, как у системного диспетчера: каждый Ctrl+Shift+Esc не плодит копии (#172)
     }
     nwg::enable_visual_styles();
@@ -176,7 +177,7 @@ fn main() {
 
     let mut win = nwg::Window::default();
     nwg::Window::builder()
-        .flags(if hidden { nwg::WindowFlags::MAIN_WINDOW } else { nwg::WindowFlags::MAIN_WINDOW | nwg::WindowFlags::VISIBLE })
+        .flags(nwg::WindowFlags::MAIN_WINDOW) // shown by the loop, once it can paint
         .icon(Some(&icon_big))
         .size((cfg.size.0 as i32, cfg.size.1 as i32))
         .position(single::usable_position(cfg.pos, cfg.size.0 as i32, scale))
@@ -187,12 +188,13 @@ fn main() {
     if let Some(h) = win.handle.hwnd() {
         single::mark_window(h);
         single::ensure_on_screen(h);
+        unsafe { winrust_common::glass::frame::adopt(h as _, winrust_common::glass::frame::Dress { glyph: "\u{E9D9}", ..Default::default() }) };
     }
     let mut search = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(&win)
         .placeholder_text(Some(t!("Введите имя, издателя или PID для поиска", "Type a name, publisher or PID to search", ja: "名前、発行元、または PID を入力して検索", pt: "Digite um nome, editor ou PID para pesquisar", zh: "输入名称、发布者或 PID 进行搜索", es: "Escribe un nombre, editor o PID para buscar", de: "Namen, Herausgeber oder PID zum Suchen eingeben", fr: "Saisissez un nom, un éditeur ou un PID pour rechercher", tr: "Aramak için ad, yayıncı veya PID yaz", tw: "輸入名稱、發行者或 PID 以搜尋", uk: "Введіть назву, видавця або PID для пошуку")))
-        .flags(nwg::TextInputFlags::VISIBLE | nwg::TextInputFlags::TAB_STOP)
+        .flags(nwg::TextInputFlags::TAB_STOP) // shown at its place: its own border would stay on the glass where it was drawn first
         .position((0, 0))
         .size((300, 20))
         .build(&mut search)
@@ -201,7 +203,7 @@ fn main() {
     let mut run_input = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(&win)
-        .placeholder_text(Some(t!("например, notepad.exe", "e.g. notepad.exe", ja: "例: notepad.exe", pt: "por exemplo, notepad.exe", zh: "例如 notepad.exe", es: "p. ej., notepad.exe", tw: "例如 notepad.exe", uk: "наприклад, notepad.exe")))
+        .placeholder_text(Some(t!("например, notepad.exe", "e.g. notepad.exe", ja: "例: notepad.exe", pt: "por exemplo, notepad.exe", zh: "例如 notepad.exe", es: "p. ej., notepad.exe", de: "z. B. notepad.exe", tw: "例如 notepad.exe", uk: "наприклад, notepad.exe")))
         .flags(nwg::TextInputFlags::TAB_STOP)
         .position((0, 0))
         .size((200, 22))
@@ -265,9 +267,5 @@ fn main() {
             _ => {}
         }
     }
-    app.tick();
-    app.apply_speed(); // сохранённая частота обновления (в том числе «Приостановлено»)
-
-
-    events::run_loop(app);
+    events::run_loop(app, hidden);
 }

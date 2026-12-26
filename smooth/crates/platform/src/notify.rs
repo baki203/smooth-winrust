@@ -1,11 +1,13 @@
 //! Notifications that other apps show.
 use crate::sqlite::{stamp, Db};
+use crate::util::Worker;
 use crate::Post;
 use smooth_core::toast::{face, lines, link, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::Duration;
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
@@ -100,79 +102,103 @@ fn ask(n: &UserNotification) -> Result<Note> {
     })
 }
 
-/// `name`: what a sender calls itself, by its id.
-pub fn start(post: Post<Event>, name: impl Fn(&str) -> String + Send + 'static) -> Sender<Cmd> {
-    let (tx, rx) = channel();
-    crate::util::thread("notifications", move || {
-        let Ok(l) = UserNotificationListener::Current() else { return post(Event::Denied) };
-        let allowed = |s: Result<UserNotificationListenerAccessStatus>| s.is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed);
+type Name = Box<dyn Fn(&str) -> String + Send>;
+struct Reader {
+    l: UserNotificationListener,
+    name: Name,
+    db: Option<PathBuf>,
+    last: Vec<Note>,
+    /// What there was at the last look, words or not.
+    looked: Vec<u32>,
+    late: u32,
+    seen: Option<HashSet<u32>>,
+}
+fn allowed(s: Result<UserNotificationListenerAccessStatus>) -> bool {
+    s.is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed)
+}
+impl Reader {
+    fn new(name: Name, post: &Post<Event>) -> Option<Reader> {
+        let Ok(l) = UserNotificationListener::Current() else {
+            post(Event::Denied);
+            return None;
+        };
         if !allowed(l.GetAccessStatus()) && !allowed(l.RequestAccessAsync().and_then(|a| a.join())) {
             post(Event::Denied);
         }
-        let mut last: Vec<Note> = vec![];
-        // What there was at the last look, words or not.
-        let (mut looked, mut late): (Vec<u32>, u32) = (vec![], 0);
-        let mut seen: Option<HashSet<u32>> = None;
-        let all = || l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join());
-        let db = database();
+        Some(Reader { l, name, db: database(), last: vec![], looked: vec![], late: 0, seen: None })
+    }
+    /// `None`: look again soon, whether anything is written or not.
+    fn look(&mut self, post: &Post<Event>) -> Option<()> {
+        if !allowed(self.l.GetAccessStatus()) {
+            return None;
+        }
+        let all = || self.l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join());
+        let official = || Some(all().ok()?.into_iter().filter_map(|n| n.Id().ok()).collect());
+        let ids = self.db.as_deref().and_then(numbers).or_else(official)?;
+        if self.seen.is_some() && ids.len() == self.looked.len() && ids.iter().all(|i| self.looked.contains(i)) {
+            return Some(());
+        }
+        let mut now = match read(&ids, &self.last, &self.name) {
+            Some(v) => v,
+            None if self.late < 5 => {
+                self.late += 1;
+                return None;
+            }
+            None => all().ok()?.into_iter().filter_map(|n| ask(&n).ok()).collect(),
+        };
+        // One that is not written down yet is there the next time. If it never is, that is that.
+        self.late = if now.len() < ids.len() && self.late < 5 { self.late + 1 } else { 0 };
+        self.looked = if self.late == 0 { ids } else { vec![] };
+        now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
+        now.sort_by_key(|n| std::cmp::Reverse(n.at));
+        let ids: HashSet<u32> = now.iter().map(|n| n.id).collect();
+        // What was there before we started is not news.
+        let new = self.seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
+        self.seen = Some(ids);
+        if now != self.last {
+            self.last = now.clone();
+            post(Event::All(now, new));
+        }
+        (self.late == 0).then_some(())
+    }
+}
+
+/// `name`: what a sender calls itself, by its id.
+pub fn start(post: Post<Event>, name: impl Fn(&str) -> String + Send + 'static) -> Worker<Cmd> {
+    let (mut name, mut reader) = (Some(Box::new(name) as Name), None);
+    let again = Arc::new(AtomicBool::new(true));
+    let soon = again.clone();
+    let w = Worker::new("notifications", move |all| {
+        if let Some(n) = name.take() {
+            reader = Reader::new(n, &post);
+        }
+        let Some(r) = &mut reader else { return };
+        for c in &all {
+            // Windows writes both down as well.
+            match c {
+                Cmd::Remove(id) => drop(r.l.RemoveNotification(*id)),
+                Cmd::Clear => drop(r.l.ClearNotifications()),
+                Cmd::Look => {}
+            }
+        }
+        if all.iter().any(|c| matches!(c, Cmd::Look)) && r.look(&post).is_none() {
+            soon.store(true, Relaxed);
+        }
+    });
+    // The change event only works for packaged apps, so see every now and then whether anything was written.
+    let (me, db) = (w.clone(), database());
+    crate::watch::join(move |w| {
         // When the list had last been written to at the last look, and how many turns ago that was.
         let (mut written, mut turns) = (None, 0);
-        loop {
-            // The change event only works for packaged apps, so see every now and then whether anything was written.
-            match rx.recv_timeout(Duration::from_millis(1500)) {
-                // Windows writes that down as well.
-                Ok(Cmd::Remove(id)) => {
-                    let _ = l.RemoveNotification(id);
-                    continue;
-                }
-                Ok(Cmd::Clear) => {
-                    let _ = l.ClearNotifications();
-                    continue;
-                }
-                Ok(Cmd::Look) => written = None,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(_) => break,
-            }
+        w.every(Duration::from_millis(1500), move || {
             let now = db.as_deref().and_then(stamp);
             turns += 1;
             // One that has run out is not always written down, so look once a minute all the same.
-            if now.is_some() && now == written && late == 0 && turns < 40 {
-                continue;
+            if again.swap(false, Relaxed) || now.is_none() || now != written || turns >= 40 {
+                (written, turns) = (now, 0);
+                me.send(Cmd::Look);
             }
-            if !allowed(l.GetAccessStatus()) {
-                continue;
-            }
-            let official = || Some(all().ok()?.into_iter().filter_map(|n| n.Id().ok()).collect());
-            let Some(ids) = db.as_deref().and_then(numbers).or_else(official) else { continue };
-            (written, turns) = (now, 0);
-            if seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
-                continue;
-            }
-            let mut now = match read(&ids, &last, &name) {
-                Some(v) => v,
-                None if late < 5 => {
-                    late += 1;
-                    continue;
-                }
-                None => match all() {
-                    Ok(v) => v.into_iter().filter_map(|n| ask(&n).ok()).collect(),
-                    Err(_) => continue,
-                },
-            };
-            // One that is not written down yet is there the next time. If it never is, that is that.
-            late = if now.len() < ids.len() && late < 5 { late + 1 } else { 0 };
-            looked = if late == 0 { ids } else { vec![] };
-            now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
-            now.sort_by_key(|n| std::cmp::Reverse(n.at));
-            let ids: HashSet<u32> = now.iter().map(|n| n.id).collect();
-            // What was there before we started is not news.
-            let new = seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
-            seen = Some(ids);
-            if now != last {
-                last = now.clone();
-                post(Event::All(now, new));
-            }
-        }
+        });
     });
-    tx
+    w
 }

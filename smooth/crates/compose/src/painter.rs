@@ -5,6 +5,7 @@ use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use windows::core::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -37,14 +38,33 @@ pub struct TextStyle {
 
 type Key = (u32, u16, Align, bool, bool);
 
-/// Fonts; the same for every device.
-pub struct Shared {
+/// What Direct2D and DirectWrite start from. Every one of them keeps what was ever drawn with it.
+#[derive(Clone)]
+pub(crate) struct Tools {
+    pub factory: ID2D1Factory1,
     dwrite: IDWriteFactory,
-    formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
-    family: RefCell<(HSTRING, HSTRING)>,
     round: ID2D1StrokeStyle,
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
+}
+impl Tools {
+    pub fn new() -> Result<Tools> {
+        unsafe {
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let cap = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() };
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let tabular = dwrite.CreateTypography()?;
+            tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
+            Ok(Tools { round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?, factory, dwrite, tabular })
+        }
+    }
+}
+
+/// Fonts; the same for every device.
+pub struct Shared {
+    tools: RefCell<Tools>,
+    formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
+    family: RefCell<(HSTRING, HSTRING)>,
     widths: RefCell<Widths>,
 }
 
@@ -52,21 +72,16 @@ pub struct Shared {
 type Widths = HashMap<(String, u32, u16), (f32, f32)>;
 
 impl Shared {
-    pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
-        unsafe {
-            let cap = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() };
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let tabular = dwrite.CreateTypography()?;
-            tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-            Ok(Self {
-                dwrite,
-                tabular,
-                widths: Default::default(),
-                formats: Default::default(),
-                family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
-                round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
-            })
-        }
+    pub(crate) fn new(tools: Tools) -> Shared {
+        Shared { tools: RefCell::new(tools), widths: Default::default(), formats: Default::default(), family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())) }
+    }
+    pub(crate) fn tools(&self) -> Tools {
+        self.tools.borrow().clone()
+    }
+    pub(crate) fn renew(&self, tools: Tools) {
+        self.formats.take();
+        self.widths.take();
+        self.tools.replace(tools);
     }
     /// Empty name: the system's own typeface.
     pub fn set_family(&self, name: &str) {
@@ -79,7 +94,7 @@ impl Shared {
         unsafe {
             let mut c = None;
             let (mut i, mut ok) = (0, BOOL(0));
-            self.dwrite.GetSystemFontCollection(&mut c, false).is_ok() && c.is_some_and(|c: IDWriteFontCollection| c.FindFamilyName(&HSTRING::from(name), &mut i, &mut ok).is_ok()) && ok.as_bool()
+            self.tools().dwrite.GetSystemFontCollection(&mut c, false).is_ok() && c.is_some_and(|c: IDWriteFontCollection| c.FindFamilyName(&HSTRING::from(name), &mut i, &mut ok).is_ok()) && ok.as_bool()
         }
     }
     fn format(&self, size: f32, weight: u16, align: Align, wrap: bool, icon: bool) -> Result<IDWriteTextFormat> {
@@ -96,7 +111,8 @@ impl Shared {
             } else {
                 fam.0.clone()
             };
-            let f = self.dwrite.CreateTextFormat(&name, None, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+            let dwrite = self.tools().dwrite;
+            let f = dwrite.CreateTextFormat(&name, None, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
             f.SetTextAlignment(match align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -105,7 +121,7 @@ impl Shared {
             f.SetParagraphAlignment(if wrap { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER })?;
             f.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
             if !icon {
-                let dots = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
+                let dots = dwrite.CreateEllipsisTrimmingSign(&f)?;
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dots)?;
             }
             self.formats.borrow_mut().insert(key, f.clone());
@@ -115,8 +131,9 @@ impl Shared {
     fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
         unsafe {
             let f = self.format(size, weight, Align::Left, wrap.is_some(), false)?;
-            let l = self.dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &f, wrap.unwrap_or(1e5), 1e5)?;
-            l.SetTypography(&self.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
+            let tools = self.tools();
+            let l = tools.dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &f, wrap.unwrap_or(1e5), 1e5)?;
+            l.SetTypography(&tools.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
             Ok(l)
         }
     }
@@ -170,8 +187,9 @@ pub struct Bitmap {
 }
 enum Pixels {
     Plain(Vec<u8>),
-    /// A fifth of the size, for icons.
-    Packed(Vec<u8>),
+    /// A fifth of the size, for icons. All of them lie in one piece: each on its own, they are spread over so many pages of
+    /// the heap that half of what they take is air.
+    Packed(Rc<[u8]>, Range<usize>),
 }
 
 impl Bitmap {
@@ -179,21 +197,41 @@ impl Bitmap {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
         Rc::new(Bitmap { w, h, pixels: RefCell::new(Pixels::Plain(bgra)), gpu: RefCell::new(None) })
     }
-    /// Take up as little room as possible until the next painting: no copy on the device, and the pixels packed.
-    pub fn unload(&self) {
-        self.gpu.take();
-        let small = match &*self.pixels.borrow() {
-            Pixels::Plain(b) => pack(b),
-            Pixels::Packed(_) => None,
-        };
-        if let Some(b) = small {
-            self.pixels.replace(Pixels::Packed(b));
+    /// Let them take up as little room as possible until the next painting: no copies on the device, and the pixels packed.
+    pub fn unload<'a>(all: impl Iterator<Item = &'a Bitmap> + Clone) {
+        let mut new = false;
+        for b in all.clone() {
+            b.gpu.take();
+            let small = match &*b.pixels.borrow() {
+                Pixels::Plain(p) => pack(p),
+                Pixels::Packed(..) => None,
+            };
+            if let Some(p) = small {
+                let n = p.len();
+                b.pixels.replace(Pixels::Packed(p.into(), 0..n));
+                new = true;
+            }
+        }
+        if !new {
+            return;
+        }
+        let (mut together, mut places) = (vec![], vec![]);
+        for b in all {
+            if let Pixels::Packed(p, at) = &*b.pixels.borrow() {
+                let from = together.len();
+                together.extend_from_slice(&p[at.clone()]);
+                places.push((b, from..together.len()));
+            }
+        }
+        let together: Rc<[u8]> = together.into();
+        for (b, at) in places {
+            b.pixels.replace(Pixels::Packed(together.clone(), at));
         }
     }
     fn read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
         match &*self.pixels.borrow() {
             Pixels::Plain(b) => Some(f(b)),
-            Pixels::Packed(b) => unpack(b, (self.w * self.h * 4) as usize).map(|b| f(&b)),
+            Pixels::Packed(b, at) => unpack(&b[at.clone()], (self.w * self.h * 4) as usize).map(|b| f(&b)),
         }
     }
 }
@@ -352,7 +390,7 @@ impl<'a> Painter<'a> {
     }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
-            let g = self.gfx.factory.CreatePathGeometry().ok()?;
+            let g = self.gfx.shared.tools().factory.CreatePathGeometry().ok()?;
             let s = g.Open().ok()?;
             build(&s);
             s.Close().ok()?;
@@ -388,7 +426,7 @@ impl<'a> Painter<'a> {
             s.EndFigure(D2D1_FIGURE_END_OPEN);
         });
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
-            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.tools().round) }
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -428,7 +466,7 @@ impl<'a> Painter<'a> {
             s.EndFigure(D2D1_FIGURE_END_OPEN);
         });
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
-            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.tools().round) }
         }
     }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
@@ -441,8 +479,9 @@ impl<'a> Painter<'a> {
             let sh = &self.gfx.shared;
             let Ok(f) = sh.format(t.size, t.weight, t.align, t.wrap, false) else { return };
             let utf: Vec<u16> = s.encode_utf16().collect();
-            let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
-            let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            let tools = sh.tools();
+            let Ok(l) = tools.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
+            let _ = l.SetTypography(&tools.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
@@ -576,12 +615,21 @@ mod tests {
     fn a_picture_is_the_same_after_a_rest() {
         let round = |i: u32| if (i % 64).abs_diff(32).pow(2) + (i / 64).abs_diff(32).pow(2) < 900 { [i as u8, 90, 200, 255] } else { [0; 4] };
         let noise = |i: u32| (i.wrapping_mul(2_654_435_761) ^ (i << 7)).wrapping_mul(0x9E37_79B9).to_be_bytes();
-        for (bgra, smaller) in [((0..64 * 64).flat_map(round).collect::<Vec<u8>>(), true), ((0..64 * 64).flat_map(noise).collect(), false)] {
-            let b = Bitmap::new(64, 64, bgra.clone());
-            b.unload();
-            assert_eq!(matches!(&*b.pixels.borrow(), Pixels::Packed(p) if p.len() < bgra.len() / 2), smaller);
-            b.unload();
-            assert_eq!(b.read(<[u8]>::to_vec), Some(bgra));
+        let (icon, noise): (Vec<u8>, Vec<u8>) = ((0..64 * 64).flat_map(round).collect(), (0..64 * 64).flat_map(noise).collect());
+        let all = [&icon, &noise, &icon].map(|p| Bitmap::new(64, 64, p.clone()));
+        let rest = || Bitmap::unload(all.iter().map(|b| &**b));
+        rest();
+        let packed = |b: &Bitmap| match &*b.pixels.borrow() {
+            Pixels::Packed(all, at) => Some((all.as_ptr(), at.len())),
+            Pixels::Plain(_) => None,
+        };
+        let (a, b, c) = (packed(&all[0]), packed(&all[1]), packed(&all[2]));
+        assert!(a.unwrap().1 < icon.len() / 2 && b.is_none(), "noise only gets larger");
+        assert_eq!(a, c, "both in one piece");
+        rest();
+        assert_eq!(packed(&all[0]), a, "nothing to do");
+        for (b, p) in all.iter().zip([&icon, &noise, &icon]) {
+            assert_eq!(b.read(<[u8]>::to_vec).as_ref(), Some(p));
         }
     }
     #[test]

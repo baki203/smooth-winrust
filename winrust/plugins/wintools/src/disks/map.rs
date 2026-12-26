@@ -140,12 +140,14 @@ fn widths(sizes: &[u64], total: i32, min: i32) -> Vec<i32> {
     sizes.iter().enumerate().map(&mut share).collect()
 }
 
+fn bar_h() -> i32 { pick(BAR, 104) } // how high a disk is drawn
+
 /// Every box of a map `cx` wide: where, the disk, and the piece (None = the box with the disk's own data).
 fn boxes(disks: &[Disk], cx: i32) -> Vec<(RECT, usize, Option<usize>)> {
     let mut all = vec![];
     for (d, disk) in disks.iter().enumerate() {
-        let top = px(GAP) + d as i32 * px(BAR + GAP) - TOP.get();
-        let bottom = top + px(BAR);
+        let top = px(GAP) + d as i32 * (bar_h() + px(GAP)) - TOP.get();
+        let bottom = top + bar_h();
         let mut x = px(GAP) + px(HEAD);
         all.push((RECT { left: px(GAP), top, right: x, bottom }, d, None));
         let sizes: Vec<u64> = disk.pieces.iter().map(|p| p.1).collect();
@@ -175,15 +177,26 @@ fn paint(h: HWND) {
                 }
                 let disk = &disks[d];
                 let on = chosen == Some(row_of(disk, piece));
-                let edge = if on { px(2) } else { 1 };
-                draw::fill(dc, &r, if on { p.accent } else { p.line });
-                let mut r = RECT { left: r.left + edge, top: r.top + edge, right: r.right - edge, bottom: r.bottom - edge };
-                draw::fill(dc, &r, if on { p.hover } else { draw::card() });
+                let mut r = r;
+                if glass() {
+                    draw::round(dc, &r, 1, if on { p.active } else { p.hover }, None);
+                    r = RECT { left: r.left + px(10), top: r.top + px(12), right: r.right - px(10), ..r };
+                } else {
+                    let edge = if on { px(2) } else { 1 };
+                    draw::fill(dc, &r, if on { p.accent } else { p.line });
+                    r = RECT { left: r.left + edge, top: r.top + edge, right: r.right - edge, bottom: r.bottom - edge };
+                    draw::fill(dc, &r, if on { p.hover } else { draw::card() });
+                }
                 let free;
                 let lines = match piece.map(|i| disk.pieces[i]) {
                     None => &disk.lines,
                     Some((part, size)) => {
-                        draw::fill(dc, &RECT { bottom: r.top + px(6), ..r }, if part.is_some() { p.accent } else { p.dim });
+                        if glass() {
+                            let track = winrust_common::style::tone(|v| v.track, p.line);
+                            draw::round(dc, &RECT { left: r.left + px(6), right: r.right - px(6), bottom: r.top + px(5), ..r }, 1, if part.is_some() { p.accent } else { track }, None);
+                        } else {
+                            draw::fill(dc, &RECT { bottom: r.top + px(6), ..r }, if part.is_some() { p.accent } else { p.dim });
+                        }
                         r.top += px(6);
                         free = match part {
                             Some(i) => { let v = &disk.parts[i]; [v.name.clone(), format!("{} {}", size_text(size), v.fs), v.status.clone()] }
@@ -193,8 +206,8 @@ fn paint(h: HWND) {
                     }
                 };
                 for (i, line) in lines.iter().enumerate() {
-                    let top = r.top + px(3) + i as i32 * px(19);
-                    let at = RECT { left: r.left + px(6), top, right: r.right - px(4), bottom: top + px(19) };
+                    let top = r.top + px(3) + i as i32 * pick(19, 22);
+                    let at = RECT { left: r.left + px(6), top, right: r.right - px(4), bottom: top + pick(19, 22) };
                     draw::text(dc, line, at, if i == 2 { p.dim } else { p.text }, if i == 0 { &bold } else { &plain }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 }
             }
@@ -205,7 +218,7 @@ fn paint(h: HWND) {
 /// Scrolls to `top`, or as near as the content allows, and sizes the scroll bar.
 fn scroll(h: HWND, top: i32) {
     let (_, cy) = client(h);
-    let full = px(GAP) + DISKS.with_borrow(Vec::len) as i32 * px(BAR + GAP);
+    let full = px(GAP) + DISKS.with_borrow(Vec::len) as i32 * (bar_h() + px(GAP));
     TOP.set(top.clamp(0, (full - cy).max(0)));
     let mut s: SCROLLINFO = unsafe { std::mem::zeroed() };
     s.cbSize = size_of::<SCROLLINFO>() as u32;
@@ -231,8 +244,8 @@ pub(super) fn follow() {
     let row = selected(list_h());
     let line = DISKS.with_borrow(|v| v.iter().position(|d| Some(d.row) == row || d.parts.iter().any(|p| Some(p.row) == row)));
     let (_, cy) = client(h);
-    let top = line.map_or(TOP.get(), |i| i as i32 * px(BAR + GAP));
-    let hidden = top + px(BAR + GAP) <= TOP.get() || top + px(GAP) >= TOP.get() + cy;
+    let top = line.map_or(TOP.get(), |i| i as i32 * (bar_h() + px(GAP)));
+    let hidden = top + (bar_h() + px(GAP)) <= TOP.get() || top + px(GAP) >= TOP.get() + cy;
     scroll(h, if hidden { top } else { TOP.get() });
 }
 
@@ -251,7 +264,7 @@ fn click(h: HWND, at: (i32, i32), twice: bool) {
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let line = px(BAR + GAP);
+    let line = bar_h() + px(GAP);
     match msg {
         WM_PAINT => paint(h),
         WM_ERASEBKGND => return 1,

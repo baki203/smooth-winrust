@@ -105,8 +105,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_ERASEBKGND => return 1,
         WM_SETFOCUS => { if let Some(e) = CH.with_borrow(|c| c.as_ref().map(|c| c.edit)) { SetFocus(e); } }
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, pal().text);
-            SetBkColor(wp as HDC, ui::pill());
+            SetTextColor(wp as HDC, winrust_common::glass::raw(pal().text));
+            SetBkColor(wp as HDC, ui::field_bg());
             return CH.with_borrow(|c| c.as_ref().map_or(0, |c| c.pill));
         }
         WM_COMMAND if wp >> 16 == EN_CHANGE => {
@@ -207,8 +207,8 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
     let (inst, class) = (GetModuleHandleW(ptr::null()), w("RxChooseApp"));
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
     let owner = if desk() { ptr::null_mut() } else { GetAncestor(h, GA_ROOT) };
-    let (ui_font, glyph_font) = (ui::font(14, 400, ui_face()), ui::font(16, 400, winrust_common::style::icon_face()));
-    let pill = CreateSolidBrush(ui::pill()) as isize;
+    let (ui_font, glyph_font) = (ui::font(if ui::frosted() { 15 } else { 14 }, 400, ui_face()), ui::font(16, 400, winrust_common::style::icon_face()));
+    let pill = CreateSolidBrush(ui::field_bg()) as isize;
     let mut ch = Ch { win: ptr::null_mut(), edit: ptr::null_mut(), apps: first.clone(), shown: vec![], q: String::new(), sel: 0, top: 0, hot: -1, tracking: false, loading: true, icons: HashMap::new(), fonts: (ui_font, glyph_font), pill, inbox: inbox.clone(), out: None, done: false };
     ch.refilter(1, false);
     CH.set(Some(ch));
@@ -225,12 +225,14 @@ pub(super) unsafe fn choose(h: HWND, file: &Path) {
         for f in [ui_font, glyph_font] { DeleteObject(f as _); }
         return;
     }
+    ui::dialog_frame(win, "\u{E7AC}");
     let cr = client(win);
     let l = lay(cr.right, cr.bottom);
-    let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, l.pill.left + sc(38), (l.pill.top + l.pill.bottom - sc(20)) / 2, l.pill.right - l.pill.left - sc(50), sc(20), win, 0 as _, inst, ptr::null());
+    let edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, l.pill.left + sc(38), (l.pill.top + l.pill.bottom - sc(20)) / 2 + winrust_common::glass::frame::shift(win), l.pill.right - l.pill.left - sc(50), sc(20), win, 0 as _, inst, ptr::null());
     SendMessageW(edit, WM_SETFONT, ui_font as usize, 1);
     SendMessageW(edit, 0x1501, 1, w(t!("Поиск приложений", "Search apps", ja: "アプリを検索", pt: "Pesquisar aplicativos", zh: "搜索应用", es: "Buscar aplicaciones", de: "Apps suchen", fr: "Rechercher des applications", tr: "Uygulama ara", tw: "搜尋應用程式", uk: "Пошук програм")).as_ptr() as isize); // EM_SETCUEBANNER
     SetWindowSubclass(edit, Some(edit_proc), 1, 0);
+    winrust_common::glass::child::edit(edit);
     CH.with_borrow_mut(|c| if let Some(c) = c { c.win = win; c.edit = edit; });
     ui::dark_title(win);
     // the apps of the Start menu and everything Windows knows for the type take a moment: on a thread, the window is up at once

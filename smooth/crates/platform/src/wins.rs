@@ -445,7 +445,7 @@ thread_local! {
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Watch for what the shell hook does not report. Runs on its own thread; costs nothing while nothing happens.
+/// Watch for what the shell hook does not report. Costs nothing while nothing happens.
 pub fn watch(post: Post<Change>) {
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
         if obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
@@ -501,7 +501,7 @@ pub fn watch(post: Post<Change>) {
             }
         }
     }
-    crate::util::thread("windows", move || unsafe {
+    crate::watch::join(move |_| unsafe {
         POST.set(Some(post));
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -513,10 +513,6 @@ pub fn watch(post: Post<Change>) {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
         follow(GetForegroundWindow());
-        let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            DispatchMessageW(&m);
-        }
     });
 }
 

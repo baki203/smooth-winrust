@@ -15,6 +15,12 @@ impl App {
             Hit::RunCancel => self.close_run_dialog(),
             Hit::RunBrowse => self.browse_file(),
             Hit::RunPanel => self.run_input.set_focus(), // клик по панели не должен отбирать ввод у поля
+            Hit::NavToggle if glass() => {
+                let at = self.ui.borrow().lay.as_ref().map_or((x, y), |l| (l.nav_toggle.l, l.nav_toggle.b + (8.0 * self.scale) as i32));
+                let mut p = winapi::shared::windef::POINT { x: at.0, y: at.1 };
+                unsafe { winapi::um::winuser::ClientToScreen(hwnd, &mut p) };
+                if let Some(act) = self.show_menu(hwnd, &self.pages_menu(), p.x, p.y) { self.do_act(act); }
+            }
             Hit::NavToggle => {
                 let mut ui = self.ui.borrow_mut();
                 ui.nav_open = !ui.nav_open;
@@ -129,11 +135,7 @@ impl App {
     }
 
     pub fn on_wheel(&self, delta: i16) {
-        let mut ui = self.ui.borrow_mut();
-        ui.scroll -= delta as f64 / 120.0 * 3.0 * (ROW_H * self.scale).round();
-        ui.tip = None;
-        drop(ui);
-        self.invalidate();
+        self.scroll_by(-(delta as f64 / 120.0 * 3.0 * (row_h() * self.scale).round()));
     }
 
     pub fn on_rbutton_up(&self, hwnd: HWND, x: i32, y: i32) {

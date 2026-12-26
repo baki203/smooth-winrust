@@ -1,9 +1,10 @@
 use crate::{app::*, data::*, model::*, ui::*};
-use super::{NAV_W, ROW_H, agg_text, agg_value, draw_vbar};
+use super::{NAV_W, row_h, agg_text, agg_value, draw_vbar};
 
 impl App {
     // ---------------- боковая панель ----------------
     pub fn draw_nav(&self, g: &G, ui: &Ui, lay: &Lay) {
+        if glass() { return; } // the pages are in the band
         let th = g.th;
         g.fill(lay.nav, th.nav);
         g.glyph(lay.nav_toggle, '\u{E700}', th.text, false);
@@ -31,6 +32,7 @@ impl App {
 
     // ---------------- шапка страницы ----------------
     pub fn draw_band(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
+        if glass() { return self.glass_band(g, ui, d, lay); }
         let th = g.th;
         g.fill(lay.band, th.bg);
         g.text(lay.title, page_title(ui.page), Font::Title, th.text);
@@ -57,6 +59,7 @@ impl App {
 
     // ---------------- таблица ----------------
     pub fn draw_table(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
+        if glass() { return self.glass_table(g, ui, d, lay); }
         let th = g.th;
         let page = ui.page;
         let cols = columns(page);
@@ -120,12 +123,13 @@ impl App {
         }
 
         // строки
-        let row_h = g.px(ROW_H);
+        let row_h = g.px(row_h());
         g.clip(area);
         let first = (ui.scroll / row_h as f64).floor().max(0.0) as usize;
         let last = ((ui.scroll + area.h() as f64) / row_h as f64).ceil() as usize + 1;
         for (i, row) in ui.rows.iter().enumerate().skip(first).take(last.saturating_sub(first)) {
             let y = area.t + i as i32 * row_h - ui.scroll as i32;
+            if !g.sees(R::new(area.l, y, area.r, y + row_h)) { continue; }
             if row.header {
                 // a section heading: the name over the whole row, no cells
                 g.fill(R::new(area.l, y, area.r, y + row_h), th.bg);
@@ -186,7 +190,7 @@ impl App {
         g.unclip();
 
         if ui.rows.is_empty() {
-            let msg = if ui.search.is_empty() { t!("Нет данных", "No data", ja: "データなし", pt: "Sem dados", zh: "无数据", es: "Sin datos", de: "Keine Daten", fr: "Aucune donnée", tr: "Veri yok", tw: "無資料", uk: "Немає даних") } else { t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다", uk: "Нічого не знайдено") };
+            let msg = empty_text(ui, d);
             g.text_center(R::new(area.l, area.t + g.px(30.0), area.r, area.t + g.px(70.0)), msg, Font::Ui, th.dim);
         }
 
@@ -195,4 +199,10 @@ impl App {
     }
 
     // ---------------- «Что тормозит» ----------------
+}
+
+/// What stands in a list without rows.
+pub(super) fn empty_text(ui: &Ui, d: &Data) -> &'static str {
+    if d.ticks == 0 { return ""; } // the first reading is still under way
+    if ui.search.is_empty() { t!("Нет данных", "No data", ja: "データなし", pt: "Sem dados", zh: "无数据", es: "Sin datos", de: "Keine Daten", fr: "Aucune donnée", tr: "Veri yok", tw: "無資料", uk: "Немає даних") } else { t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다", uk: "Нічого не знайдено") }
 }

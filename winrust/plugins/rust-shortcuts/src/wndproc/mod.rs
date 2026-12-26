@@ -8,7 +8,7 @@ use actions::{
 use crate::APP;
 use crate::paint::{destroy_fonts, frame, paint, refresh_fonts};
 use crate::state::*;
-use std::{mem::zeroed, ptr::null};
+use std::ptr::null;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::InvalidateRect,
@@ -86,10 +86,10 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             1
         }
+        WM_LBUTTONDOWN | WM_MOUSEMOVE if input::on_thumb(hwnd, msg, lp) => 0,
         WM_MOUSEMOVE => {
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            let mut rc: RECT = zeroed();
-            GetClientRect(hwnd, &mut rc);
+            let rc = winrust_common::glass::frame::content(hwnd);
             let changed = APP.with_borrow_mut(|a| {
                 let s = a.dpi as f64 / 96.0;
                 let h = hit_test(a, (rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32);
@@ -120,21 +120,21 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         WM_MOUSEWHEEL => {
             let d = ((wp >> 16) as i16) as i32;
-            scroll_list(hwnd, |pos, _| pos - d / 3);
+            scroll_list(hwnd, true, |pos, _| pos - d / 3);
             0
         }
         WM_VSCROLL => {
             match (wp & 0xffff) as i32 {
-                SB_LINEUP => scroll_list(hwnd, |pos, _| pos - ROW_H),
-                SB_LINEDOWN => scroll_list(hwnd, |pos, _| pos + ROW_H),
-                SB_PAGEUP => scroll_list(hwnd, |pos, page| pos - page),
-                SB_PAGEDOWN => scroll_list(hwnd, |pos, page| pos + page),
-                SB_TOP => scroll_list(hwnd, |_, _| 0),
-                SB_BOTTOM => scroll_list(hwnd, |_, _| i32::MAX),
+                SB_LINEUP => scroll_list(hwnd, true, |pos, _| pos - ROW_H),
+                SB_LINEDOWN => scroll_list(hwnd, true, |pos, _| pos + ROW_H),
+                SB_PAGEUP => scroll_list(hwnd, true, |pos, page| pos - page),
+                SB_PAGEDOWN => scroll_list(hwnd, true, |pos, page| pos + page),
+                SB_TOP => scroll_list(hwnd, true, |_, _| 0),
+                SB_BOTTOM => scroll_list(hwnd, true, |_, _| i32::MAX),
                 SB_THUMBTRACK | SB_THUMBPOSITION => {
                     // The complete list fits the 16-bit position carried by both notifications.
                     const { assert!(sc::ALL.len() * ROW_H as usize + TOOLS.len() * GROUP_H as usize <= u16::MAX as usize) };
-                    scroll_list(hwnd, |_, _| i32::from((wp >> 16) as u16));
+                    scroll_list(hwnd, false, |_, _| i32::from((wp >> 16) as u16));
                 }
                 _ => {}
             }
@@ -148,13 +148,14 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let dpi = APP.with_borrow(|a| a.dpi.max(96) as u32);
             if let Some(dy) = winrust_common::touch::vertical_pan_logical(hwnd, lp, dpi) {
                 if dy != 0 {
-                    scroll_list(hwnd, |pos, _| pos.saturating_add(dy));
+                    scroll_list(hwnd, false, |pos, _| pos.saturating_add(dy));
                 }
                 0
             } else {
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
         }
+        WM_LBUTTONUP if input::drop_thumb() => 0,
         WM_LBUTTONUP => input::on_lbutton_up(hwnd, lp),
         WM_RBUTTONUP => input::on_rbutton_up(hwnd, lp),
         WM_TIMER => {

@@ -108,7 +108,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     desk::check_live(h, list);
                 } else {
                     static WAS_MINIMIZED: AtomicBool = AtomicBool::new(false);
-                    ui::layout_children(cw, ch);
+                    // minimized it is 0 x 0: laid out for that, the columns came back too wide and the list scrolled away
+                    if wp != SIZE_MINIMIZED as usize { ui::layout_children(cw, ch); }
                     InvalidateRect(h, ptr::null(), 0);
                     if wp == SIZE_MINIMIZED as usize {
                         WAS_MINIMIZED.store(true, Relaxed);
@@ -119,7 +120,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 }
                 0
             }
-            WM_PAINT if !desk() => { ui::paint(h, ui::draw_status); 0 }
+            WM_PAINT if !desk() => { winrust_common::glass::child::paint(h, |dc| ui::draw_status(h, dc)); 0 }
             WM_COPYDATA if !desk() => {
                 let c = &*(lp as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
                 if (c.dwData != TAB_MAGIC && c.dwData != TAB_MOVE_MAGIC) || c.lpData.is_null() { return 0; }
@@ -197,7 +198,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     Err(e) => {
                         let header = tf!("Не удалось открыть «{}»", "Couldn't open \u{201C}{}\u{201D}", ja: "「{}」を開けませんでした", pt: "Não foi possível abrir \u{201C}{}\u{201D}", zh: "无法打开「{}」", es: "No se pudo abrir «{}»", de: "„{}“ konnte nicht geöffnet werden", fr: "Impossible d’ouvrir « {} »", tr: "\u{201C}{}\u{201D} açılamadı", tw: "無法開啟「{}」", uk: "Не вдалося відкрити «{}»", p.to_string_lossy());
                         let message = format!("{header}\n\n{e}");
-                        if MessageBoxW(h, w(&message).as_ptr(), w("WinRust Explorer").as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDRETRY && wm::NETWORK_NAV.is_live(request) {
+                        if winrust_common::glass::MessageBoxW(h, w(&message).as_ptr(), w("WinRust Explorer").as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDRETRY && wm::NETWORK_NAV.is_live(request) {
                             open_path(h, p);
                         }
                     }
@@ -211,7 +212,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 else if let Some(undo) = done.undo { record(undo); }
                 after_job(h);
                 ui::status_dirty(h);
-                if let Some(e) = done.err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
+                if let Some(e) = done.err { winrust_common::glass::MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
                 if let Some(seq) = done.cut { actions::cut_arrived(seq); }
                 actions::drain_queued(h); // a paste that waited for this job
                 0

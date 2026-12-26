@@ -44,7 +44,7 @@ pub fn set_text(h: HWND, s: &str) {
 }
 
 pub fn msg_box(owner: HWND, s: &str, flags: u32) -> i32 {
-    unsafe { MessageBoxW(owner, w(s).as_ptr(), w("WinRust").as_ptr(), flags) }
+    unsafe { winrust_common::glass::MessageBoxW(owner, w(s).as_ptr(), w("WinRust").as_ptr(), flags) }
 }
 
 pub fn info(owner: HWND, s: &str) {
@@ -59,8 +59,23 @@ pub fn os_error(owner: HWND, what: &str, code: u32) {
     info(owner, &format!("{what}: {}", std::io::Error::from_raw_os_error(code as i32)));
 }
 
+/// The Glass style is on: 40 px high round controls, 15 px text, the window's own title row.
+pub fn glass() -> bool {
+    winrust_common::style::frosted()
+}
+
+/// A size in logical pixels: `new` in the Glass style, `old` elsewhere.
+pub fn pick(old: i32, new: i32) -> i32 {
+    px(if glass() { new } else { old })
+}
+
+/// The height of `pt` points in pixels; small text is 15 px on glass.
+pub fn font_px(pt: i32) -> i32 {
+    if glass() && pt <= 10 { px(15) } else { px(pt * 96 / 72) }
+}
+
 pub fn font(face: &str, pt: i32) -> HFONT {
-    unsafe { CreateFontW(-px(pt * 96 / 72), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, w(face).as_ptr()) }
+    unsafe { CreateFontW(-font_px(pt), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, winrust_common::style::text_quality(), 0, w(face).as_ptr()) }
 }
 
 pub type Proc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -81,12 +96,21 @@ pub fn window(class: &str, title: &str, width: i32, height: i32, proc: Proc, sty
             ..std::mem::zeroed()
         };
         RegisterClassW(&wc);
-        let p = winrust_common::place::centered(px(width), px(height));
+        let p = winrust_common::place::centered(px(width), px(height + if glass() && style & WS_THICKFRAME != 0 { 80 } else { 0 }));
         let h = CreateWindowExW(ex, class.as_ptr(), w(title).as_ptr(), style, p.x, p.y, p.w, p.h, null_mut(), null_mut(), wc.hInstance, null());
         assert!(!h.is_null(), "window was not created");
         apply_icon(h);
+        frame(h);
+        if style & WS_POPUP == 0 { winrust_common::place_kept::remember(h); }
         h
     }
+}
+
+/// The title row of the Glass style over the page of a window; the notepad has its tabs in it (`notepad`).
+fn frame(h: HWND) {
+    use winrust_common::glass::frame::{Dress, adopt};
+    let glyph = ["\u{E70F}", "\u{E8EF}", "\u{E943}", "\u{E7C3}", "\u{E772}", "\u{EDA2}", "\u{E8D6}", "\u{EA8F}"].get(ICON.load(std::sync::atomic::Ordering::Relaxed).wrapping_sub(1)).copied().unwrap_or("");
+    unsafe { adopt(h, Dress { glyph, below: true, ..Default::default() }) };
 }
 
 /// (tool, Russian name, English name); the position + 1 is the icon resource id (app.rc).
@@ -151,7 +175,7 @@ pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
     theme::attach(main);
     crate::anim::open(main);
     unsafe {
-        ShowWindow(main, SW_SHOW);
+        winrust_common::glass::appear(main, SW_SHOW);
         let mut m: MSG = std::mem::zeroed();
         while winrust_common::msg::next(&mut m) {
             let ctrl = GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0; // AltGr is Ctrl+Alt: it types letters
@@ -171,18 +195,22 @@ pub fn ctl(parent: HWND, class: &str, label: &str, style: u32, ex: u32, id: usiz
     unsafe {
         let h = CreateWindowExW(ex, w(class).as_ptr(), w(label).as_ptr(), WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, parent, id as HMENU, GetModuleHandleW(null()), null());
         send(h, WM_SETFONT, ui_font() as usize, 1);
+        if glass() { theme::on_glass(h); }
         h
     }
 }
 
 pub fn place(h: HWND, x: i32, y: i32, cx: i32, cy: i32) {
+    let parent = unsafe { GetParent(h) };
+    let [left, top, ..] = bar::inset(parent);
+    let (x, y) = (x + left, y + top + winrust_common::glass::frame::shift(parent));
+    if glass() && bar::is_edit(h) { return bar::field(h, RECT { left: x, top: y, right: x + cx.max(0), bottom: y + cy.max(0) }); }
     unsafe { MoveWindow(h, x, y, cx.max(0), cy.max(0), 1) };
 }
 
 pub fn client(h: HWND) -> (i32, i32) {
-    let mut r: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetClientRect(h, &mut r) };
-    (r.right, r.bottom)
+    let (r, [left, top, right, bottom]) = (winrust_common::glass::frame::content(h), bar::inset(h));
+    ((r.right - left - right).max(0), (r.bottom - top - bottom).max(0))
 }
 
 pub type Item<'a> = (usize, &'a str); // command id and label; id 0 = separator
@@ -204,6 +232,7 @@ pub fn menu(h: HWND, items: &[(&str, &[Item])]) {
 }
 
 
+pub mod bar;
 mod controls;
 mod dialogs;
 

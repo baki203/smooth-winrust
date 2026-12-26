@@ -101,6 +101,7 @@ pub(super) unsafe fn picture(dc: HDC, r: RECT, d: i32, source: (Option<std::path
     if w <= 0 || h <= 0 {
         return;
     }
+    winrust_common::glass::opaque(dc, r);
     let key = (source, w, h);
     unsafe {
         let bmp = THUMBS.with_borrow_mut(|m| match m.get(&key) {

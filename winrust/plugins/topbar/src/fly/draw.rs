@@ -42,7 +42,12 @@ pub(super) fn lit(base: u32) -> (u32, u32) {
 
 /// Small grey text on a `lit` ground: `dim` moved towards `text`, as the accent in the ground takes contrast from `dim`.
 pub(super) fn lit_dim(dim: u32, text: u32) -> u32 {
-    mix(dim, text, 0.6)
+    readable(dim, text, winrust_common::style::frosted())
+}
+
+/// The white accent of the Glass style takes more contrast than a coloured one.
+fn readable(dim: u32, text: u32, glass: bool) -> u32 {
+    mix(dim, text, if glass { 0.8 } else { 0.6 })
 }
 
 pub(super) fn inset(rc: RECT, d: i32) -> RECT {
@@ -267,7 +272,7 @@ fn glass_radius(k: Kind) -> i32 {
 
 #[test]
 fn small_text_on_the_lit_row_is_readable_in_every_style() {
-    use winrust_common::style::{MAC_LIGHT, PALS};
+    use winrust_common::style::{ALL, MAC_LIGHT, PALS, Style};
     let luminance = |c: u32| {
         let part = |shift: u32| {
             let v = ((c >> shift) & 255) as f32 / 255.0;
@@ -275,10 +280,10 @@ fn small_text_on_the_lit_row_is_readable_in_every_style() {
         };
         0.2126 * part(0) + 0.7152 * part(8) + 0.0722 * part(16)
     };
-    for p in PALS.iter().chain([&MAC_LIGHT]) {
+    for (i, p) in PALS.iter().chain([&MAC_LIGHT]).enumerate() {
         let card = if luminance(p.bg) > 0.4 { rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) };
         let hovered = mix(mix(card, p.accent, 0.2), p.text, 0.05); // as `paint_menu` draws the current row under the pointer
-        let (a, b) = (luminance(lit_dim(p.dim, p.text)), luminance(hovered));
+        let (a, b) = (luminance(readable(p.dim, p.text, ALL.get(i) == Some(&Style::Glass))), luminance(hovered));
         let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
         assert!(contrast >= 4.5, "{contrast:.2} with the accent {:06x}", p.accent);
     }

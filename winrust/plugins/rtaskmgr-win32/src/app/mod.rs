@@ -10,6 +10,7 @@ use winapi::um::winuser::*;
 
 mod actions;
 mod clicks;
+mod glass_layout;
 mod keyboard;
 mod layout;
 mod lifecycle;
@@ -17,6 +18,7 @@ mod menus;
 mod mouse;
 mod row_actions;
 
+pub use glass_layout::{cards, column_widths};
 pub use layout::REPAINT_TIMER;
 pub use menus::set_menu_theme;
 #[cfg(test)]
@@ -212,7 +214,7 @@ pub struct App {
 
 pub const GATHERED: u32 = WM_APP + 0x51;
 
-pub(super) fn layout_log_path() -> Option<&'static std::ffi::OsString> {
+pub(crate) fn layout_log_path() -> Option<&'static std::ffi::OsString> {
     static P: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     // only for autotests, and never elevated: the variable names a file to overwrite
     P.get_or_init(|| std::env::var_os("RTASKMGR_LAYOUT_LOG").filter(|_| !sys::is_admin())).as_ref()
@@ -222,12 +224,17 @@ pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Под каким номером запомнены ширины: у «Стекла» они свои.
+pub(super) fn col_key(page: Page) -> usize {
+    page as usize + if glass() { 100 } else { 0 }
+}
+
 /// Ширина колонки: заданная перетаскиванием границы или по умолчанию (0 — «всё оставшееся место»).
 pub fn col_width(cfg: &store::Settings, page: Page, i: usize, default: f64) -> f64 {
     if default == 0.0 {
         return 0.0; // гибкая колонка всегда занимает остаток — её ширину не запоминаем
     }
-    cfg.colw.get(&(page as usize)).and_then(|v| v.get(i)).copied().filter(|w| *w > 0.0).map_or(default, |w| w.clamp(COL_MIN, COL_MAX))
+    cfg.colw.get(&col_key(page)).and_then(|v| v.get(i)).copied().filter(|w| *w > 0.0).map_or(default, |w| w.clamp(COL_MIN, COL_MAX))
 }
 
 pub(super) fn page_buttons(p: Page) -> Vec<(Btn, &'static str, char)> {

@@ -1,5 +1,5 @@
 //! Devices shared by the whole process, and surfaces to paint on.
-use crate::painter::{Painter, Shared};
+use crate::painter::{Painter, Shared, Tools};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::*;
@@ -18,7 +18,6 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 pub struct Gfx {
     pub compositor: Compositor,
-    pub factory: ID2D1Factory1,
     device: RefCell<ID2D1Device>,
     d3d: RefCell<ID3D11Device>,
     surfaces: CompositionGraphicsDevice,
@@ -47,43 +46,54 @@ fn d3d_device() -> Result<ID3D11Device> {
     }
 }
 
+/// Everything that painting needs, made anew.
+fn devices() -> Result<(Tools, ID3D11Device, ID2D1Device)> {
+    let (tools, d3d) = (Tools::new()?, d3d_device()?);
+    let device = unsafe { tools.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)? };
+    Ok((tools, d3d, device))
+}
+
 impl Gfx {
     /// The calling thread needs a dispatcher queue.
     pub fn new() -> Result<Rc<Gfx>> {
         unsafe {
             let compositor = Compositor::new()?;
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let d3d = d3d_device()?;
-            let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
+            let (tools, d3d, device) = devices()?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(tools)), device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
         }
     }
     /// Only what is needed to measure text.
     pub fn fonts() -> Result<Shared> {
-        unsafe { Shared::new(&D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?) }
+        Tools::new().map(Shared::new)
     }
     pub fn generation(&self) -> u64 {
         self.generation.get()
     }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
-        unsafe {
-            if self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
-                return false;
-            }
-            let made = (|| -> Result<()> {
-                let d3d = d3d_device()?;
-                let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
-                self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
-                *self.d3d.borrow_mut() = d3d;
-                *self.device.borrow_mut() = device;
-                Ok(())
-            })();
-            if made.is_ok() {
-                self.generation.set(self.generation.get() + 1);
-            }
-            made.is_ok()
+        unsafe { self.d3d.borrow().GetDeviceRemovedReason() }.is_err() && self.renew()
+    }
+    /// Start over with new devices. The old ones keep a part of everything that was ever painted with them, 3 MB after a
+    /// look into every panel, and nothing makes them let go of it. All surfaces are empty when this returns true, which
+    /// nobody sees if they are painted again before the thread gets back to its messages. Takes 6 ms.
+    pub fn renew(&self) -> bool {
+        let made = devices().and_then(|(tools, d3d, device)| {
+            unsafe { self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)? };
+            self.shared.renew(tools);
+            self.d3d.replace(d3d);
+            self.device.replace(device);
+            Ok(())
+        });
+        if made.is_ok() {
+            self.generation.set(self.generation.get() + 1);
+        }
+        made.is_ok()
+    }
+    /// The rasteriser keeps 2 MB to work in after every painting. Giving them back and taking them again takes 0.2 ms.
+    pub fn rest(&self) {
+        if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
+            unsafe { d.Trim() }
         }
     }
     /// Give back memory kept for speed; called when nothing is open.
@@ -91,10 +101,8 @@ impl Gfx {
         unsafe {
             self.device.borrow().ClearResources(0);
             let _ = self.surfaces.Trim();
-            if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
-                d.Trim();
-            }
         }
+        self.rest();
     }
     pub fn layer(self: &Rc<Self>) -> Result<Layer> {
         Ok(Layer {

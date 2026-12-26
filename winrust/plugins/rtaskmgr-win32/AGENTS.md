@@ -10,6 +10,7 @@ Task Manager opens this one. Test with `scripts\check.ps1 -p rtaskmgr-win32`. Us
 | `model/` (`mod`, `rows`, `build`) | pages, columns, table rows, and per-page row construction |
 | `data/` (`mod`, `gather`, `slow`, `refresh`, `warm`, `hints`) | system data: processes, services, startup, history, rules, and diagnostic hints; `gather` is the slow polling (a thread of its own per tick) with `slow` for what is read every few seconds (services, titles, GPU temperature), `refresh` puts its result into `Data` on the UI thread |
 | `draw/` (`mod`, `table`, `overlays`, `perf_view`, `perf_layout`, `perf_items`), `ui/` (`mod`, `canvas`) | painting each page (GDI); theme, fonts, and drawing primitives |
+| `app/glass_layout.rs`, `draw/glass.rs` | places and pictures of the Glass style. The first reading is done before the window is shown; nothing slow may go into it (sysinfo's CPU counters take 0.7 s) |
 | `perf/` (`mod`, `sysinfo`), `gpu.rs`, `hw/` (`mod`, `mem`, `disk`, `gpu`), `net.rs` | PDH counters and static system info; GPUs through DXGI/D3DKMT; SMBIOS, disk, NVML; per-process network through an ETW session |
 | `res.rs` | icons, description and publisher of exes (background thread, cached) |
 | `startup/` (`mod`, `sources`, `boot_log`) | Run keys, Startup folders, scheduled tasks, services, StartupApproved toggle, and boot log impact |

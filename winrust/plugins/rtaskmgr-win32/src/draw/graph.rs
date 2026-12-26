@@ -35,6 +35,15 @@ impl GraphBuffers {
     /// `shade` — слой одной заливкой, без линии (время ядра): рисуется поверх заливок рядов, но под их линиями.
     pub(super) fn draw(&mut self, g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], shade: Option<(&VecDeque<f32>, Rgb)>, ymax: f32, grid: bool) {
         let th = g.th;
+        if glass() {
+            // a card with smooth lines; the kernel's share is a darker line below them
+            g.round(r, g.px(24.0), Some(th.panel), None);
+            let pad = if grid { 16.0 } else { 6.0 };
+            let inside = r.inset(g.px(pad).min(r.h() / 4));
+            if let Some((data, _)) = shade { super::glass::curve(g, inside, data, ymax, th.dim); }
+            for (i, &(data, colour)) in series.iter().enumerate().rev() { super::glass::curve(g, inside, data, ymax, if i == 0 { colour } else { colour.lerp(th.bg, 0.45) }); }
+            return;
+        }
         g.fill(r, th.bg.lerp(if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.12));
         if grid {
             let (cols, rows) = (20, 10);

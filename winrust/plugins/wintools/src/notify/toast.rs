@@ -77,13 +77,13 @@ pub(super) fn geometry(body: &str, button: bool) -> Geo {
         bottom = r.bottom + px(18);
         r
     });
-    Geo { close, title, body, button, height: bottom + px(3) }
+    Geo { close, title, body, button, height: bottom + pick(3, 6) }
 }
 
 pub(super) fn paint_card(dc: HDC, r: RECT, c: &Card) {
     let p = pal();
     let (tf, bf, sf) = fonts();
-    let back = draw::card();
+    let back = if glass() { p.bg } else { draw::card() };
     draw::fill(dc, &r, back);
     if !c.rounded {
         draw::fill(dc, &RECT { right: r.left + 1, ..r }, p.line);
@@ -104,23 +104,26 @@ pub(super) fn paint_card(dc: HDC, r: RECT, c: &Card) {
         let ink = draw::on(p.accent);
         let fill = if c.hot == Hot::Button { anim::mix(p.accent, ink, 0.14) } else { p.accent };
         draw::round(dc, &b, px(10), fill, None);
-        draw::text(dc, t!("Открыть", "Open", tw: "開啟", uk: "Відкрити", es: "Abrir"), b, ink, &Font::new("Segoe UI", 10, 600), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw::text(dc, t!("Открыть", "Open", tw: "開啟", uk: "Відкрити", es: "Abrir", de: "Öffnen"), b, ink, &Font::new("Segoe UI", 10, 600), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     // the time left, shrinking; it waits while the pointer is over the card
-    let bar = RECT { top: r.bottom - px(3), ..r };
+    let bar = if glass() { RECT { left: r.left + px(24), right: r.right - px(24), top: r.bottom - px(12), bottom: r.bottom - px(8) } } else { RECT { top: r.bottom - px(3), ..r } };
+    let left = RECT { right: bar.left + ((bar.right - bar.left) as f32 * (1.0 - c.shown / LIFE_MS).clamp(0.0, 1.0)) as i32, ..bar };
+    if glass() {
+        draw::round(dc, &bar, 1, winrust_common::style::tone(|v| v.track, p.line), None);
+        return draw::round(dc, &left, 1, p.accent, None);
+    }
     draw::fill(dc, &bar, anim::mix(back, p.accent, 0.18));
-    let left = (1.0 - c.shown / LIFE_MS).clamp(0.0, 1.0);
-    draw::fill(dc, &RECT { right: r.left + ((r.right - r.left) as f32 * left) as i32, ..bar }, p.accent);
+    draw::fill(dc, &left, p.accent);
 }
 
 pub(super) fn set_layered(h: HWND, on: bool, alpha: u8) {
+    let on = on && !glass(); // a fading window has one opacity for all of it
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         let ex = if on { ex | WS_EX_LAYERED as isize } else { ex & !(WS_EX_LAYERED as isize) };
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
-        if on {
-            SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
-        }
+        if on { SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA); }
     }
 }
 
@@ -144,7 +147,7 @@ pub(super) fn tick(h: HWND) {
     let moving = anim::enabled();
     let place = |dx: f32, alpha: f32| unsafe {
         SetWindowPos(h, null_mut(), x + (dx * px(1) as f32) as i32, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        SetLayeredWindowAttributes(h, 0, (alpha.clamp(0.0, 1.0) * 255.0) as u8, LWA_ALPHA);
+        if !glass() { SetLayeredWindowAttributes(h, 0, (alpha.clamp(0.0, 1.0) * 255.0) as u8, LWA_ALPHA); }
     };
     match phase {
         Phase::In => {
@@ -172,7 +175,7 @@ pub(super) fn tick(h: HWND) {
                 c.shown >= LIFE_MS
             });
             let (cx, cy) = client(h);
-            unsafe { InvalidateRect(h, &RECT { left: 0, top: cy - px(3), right: cx, bottom: cy }, 0) };
+            unsafe { InvalidateRect(h, &RECT { left: 0, top: cy - pick(3, 12), right: cx, bottom: cy }, 0) };
             if done {
                 leave(h);
             }
@@ -264,7 +267,8 @@ pub(super) fn toast(title: &str, body: &str, open: Option<String>) {
     let geo = geometry(body, open.is_some());
     let h = window("wintools-toast", title, WIDTH, 100, toast_proc, WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED);
     let p = pal();
-    let rounded = unsafe {
+    if glass() { set_layered(h, false, 255); }
+    let rounded = glass() || unsafe {
         let (round, border) = (2u32, p.line);
         DwmSetWindowAttribute(h, 34, (&border as *const u32).cast(), 4);
         DwmSetWindowAttribute(h, 33, (&round as *const u32).cast(), 4) == 0
@@ -280,7 +284,7 @@ pub(super) fn toast(title: &str, body: &str, open: Option<String>) {
     let now = Instant::now();
     CARD.set(Some(Card { title: title.into(), body: body.into(), open, geo, phase: Phase::In, since: now, last: now, shown: 0.0, x, y, hover: false, hot: Hot::None, rounded }));
     unsafe {
-        SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+        if !glass() { SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA); }
         SetWindowPos(h, HWND_TOPMOST, x + px(56), y, px(WIDTH), geo.height, SWP_NOACTIVATE);
         ShowWindow(h, SW_SHOWNOACTIVATE);
         SetTimer(h, 1, 15, None);

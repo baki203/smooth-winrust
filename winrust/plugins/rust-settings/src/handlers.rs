@@ -14,12 +14,8 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             InvalidateRect(hwnd, null(), 0);
             return 0;
         }
-        if APP.with_borrow_mut(|a| {
-            chrome::drag_thumb(a, rc.right, rc.bottom, y);
-            a.thumb.is_some()
-        }) {
-            fx::FX.with_borrow_mut(|f| f.jump());
-            InvalidateRect(hwnd, null(), 0);
+        if APP.with_borrow(|a| a.thumb.is_some()) {
+            drag_thumb(hwnd, &rc, y);
             return 0;
         }
         if APP.with_borrow(|a| a.arr.is_some()) {
@@ -59,7 +55,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             } else if a.page == SECURITY_PAGE && security::is_home() {
                 security::card_at(rc.right, a.dpi, a.scroll, x, y)
             } else {
-                a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, rc.right, x, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Progress(..) | Row::Header(_) | Row::Arrange(_) | Row::Styles(_) | Row::Swatches(_) | Row::Preview(_))))
+                a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, rc.right, x, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Progress(..) | Row::Header(_) | Row::Arrange(_) | Row::Styles(_) | Row::Glasses(_) | Row::Swatches(_) | Row::Preview(_))))
             };
             let changed = std::mem::replace(&mut a.hover, now) != now;
             let changed = std::mem::replace(&mut a.nav_hover, nav) != nav || changed;
@@ -134,6 +130,11 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                     _ => None,
                 }));
                 run_cmd(hwnd, &label.unwrap_or_default(), cmd);
+            }
+            Some(Act::Glass(x, slot)) => {
+                let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
+                look_glass::pick(x, l, r, slot);
+                InvalidateRect(hwnd, null(), 0);
             }
             Some(Act::Gallery(x, slot)) => {
                 let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));

@@ -27,20 +27,13 @@ pub(crate) unsafe fn on_wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
             pt.x >= 0 && pt.x < SIDE * dpi / 96
         };
         if on_sidebar {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
-            let step = -((delta as i32) * sidebar::NAV_H / 120);
-            APP.with_borrow_mut(|a| {
-                let max = sidebar::max_scroll(sidebar::entries(&a.pages, &a.nav_query).len(), rc.bottom * 96 / a.dpi.max(1));
-                a.nav_scroll = (a.nav_scroll + step).clamp(0, max);
-                a.nav_hover = None;
-            });
+            APP.with_borrow_mut(|a| a.nav_hover = None);
+            input::glide(hwnd, -((delta as i32) * sidebar::nav_h() / 120), true);
         } else {
             let by = fx::FX.with_borrow_mut(|f| f.wheel(delta));
             APP.with_borrow_mut(|a| a.hover = None);
-            clamp_scroll(hwnd, by);
+            input::glide(hwnd, by, false);
         }
-        InvalidateRect(hwnd, null(), 0);
         0
     }
 }

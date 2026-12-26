@@ -58,7 +58,7 @@ start the installer through `explorer.exe` (details in `docs/agents/gotchas.md`)
 | `scripts/` | build, check, update and screenshot scripts (PowerShell) |
 | `payload.txt` | the only list of embedded exes |
 
-One Cargo workspace (`target\`), except `plugins/rust-search` and `vendor/rust-glass`: they need `panic = "unwind"`
+One Cargo workspace (`target\`), except `plugins/rust-search`, `plugins/glass-sheet` (glasblatt.dll) and `vendor/rust-glass`: they need `panic = "unwind"`
 or are separate projects. More in `docs/agents/gotchas.md`.
 
 Full build: `scripts\build-all.ps1`. Adding a plugin: `docs/agents/build-and-test.md`.

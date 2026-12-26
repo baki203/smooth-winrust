@@ -2,6 +2,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 mod listing;
 mod paint;
+mod glass;
 
 use std::{cell::RefCell, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
@@ -64,10 +65,13 @@ use window::*;
 unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWND) -> Choice {
     let Ok(reader)=listing::Reader::new(h as isize) else { return Choice::Windows };
     let control=|id| GetDlgItem(h,id);
-    let set=|id,s:&str| { SetDlgItemTextW(h,id,w(s).as_ptr()); };
+    let set=|id,s:&str| {
+        SetDlgItemTextW(h,id,w(s).as_ptr());
+        if id==STATUS { glass::status_changed(h); }
+    };
     let load=|path:PathBuf,accept:bool| {
         if path.as_os_str().is_empty() { return false; }
-        set(STATUS,t!("Загрузка…","Loading…",ja:"読み込み中…",pt:"Carregando…",zh:"加载中…", es: "Cargando…",tw:"載入中…", uk: "Завантаження…"));
+        set(STATUS,t!("Загрузка…","Loading…",ja:"読み込み中…",pt:"Carregando…",zh:"加载中…", es: "Cargando…", de: "Wird geladen…",tw:"載入中…", uk: "Завантаження…"));
         EnableWindow(control(LIST),0);
         reader.request(path,accept)
     };
@@ -87,7 +91,7 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWN
         }
         if IsWindow(host)==0 || SetTimer(h,1,500,None)==0 { return Choice::Windows; }
     }
-    ShowWindow(h,SW_SHOWNORMAL);
+    winrust_common::glass::appear(h,SW_SHOWNORMAL);
     SetForegroundWindow(h);
     SetFocus(control(NAME));
     let mut m=MSG::default();
@@ -116,7 +120,7 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWN
                 listing::Result::Failed=>{
                     if current.as_os_str().is_empty() { return Choice::Windows; }
                     set(LOCATION,&current.to_string_lossy());
-                    set(STATUS,t!("Файл или папка недоступны","File or folder unavailable",ja:"ファイルまたはフォルダーが利用できません",pt:"Arquivo ou pasta indisponível",zh:"文件或文件夹不可用", es: "Archivo o carpeta no disponible",tw:"檔案或資料夾無法使用", uk: "Файл або тека недоступні"));
+                    set(STATUS,t!("Файл или папка недоступны","File or folder unavailable",ja:"ファイルまたはフォルダーが利用できません",pt:"Arquivo ou pasta indisponível",zh:"文件或文件夹不可用", es: "Archivo o carpeta no disponible", de: "Datei oder Ordner nicht verfügbar",tw:"檔案或資料夾無法使用", uk: "Файл або тека недоступні"));
                 }
             }
             back=false;
@@ -232,9 +236,10 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         if GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST), &mut area)==0 { return Choice::Windows; }
         let r=area.rcWork;
         let dpi=owner_dpi(owner);
-        let width=(860*dpi/96).min(r.right-r.left);
-        let height=(570*dpi/96).min(r.bottom-r.top);
-        let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir",tw:"開啟", uk: "Відкрити"));
+        let (wide,high)=if winrust_common::style::frosted() {(960,640)} else {(860,570)};
+        let width=(wide*dpi/96).min(r.right-r.left);
+        let height=(high*dpi/96).min(r.bottom-r.top);
+        let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir", de: "Öffnen",tw:"開啟", uk: "Відкрити"));
         // Cross-process ownership attaches the input queues. Keep the host free
         // to process its hide request and its own validation messages.
         let (parent,host)=if external { (null_mut(),owner) } else { (owner,null_mut()) };
@@ -248,6 +253,7 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         SetWindowLongPtrW(h,GWLP_USERDATA,&view as *const _ as _);
         let disable=!external && !owner.is_null() && IsWindowEnabled(owner)!=0;
         if disable { EnableWindow(owner,0); }
+        glass::adopt(h);
         let result=if controls(h,&view,&filters) {
             run(h,&view,folder.map_or_else(home,Path::to_path_buf),&filters,host)
         } else { Choice::Windows };

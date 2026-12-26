@@ -1,7 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -38,6 +38,11 @@ pub static CLIPS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
+/// Asks the thread for a new hook at once.
+const RENEW: u32 = WM_APP;
+/// How often the hook is renewed, and how soon again when a key was held; in milliseconds.
+const OFTEN: u32 = 10_000;
+const SOON: u32 = 1000;
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -110,6 +115,13 @@ impl Machine {
             self.down[VK_LWIN.0 as usize] = false;
             self.down[VK_RWIN.0 as usize] = false;
         }
+    }
+    /// Whether no key is held. `held` asks Windows, which knows nothing of the keys we kept. Those repeat, so without an
+    /// event for `quiet` milliseconds they have been let go where we could not see it.
+    fn idle(&self, held: impl Fn(u16) -> bool, quiet: u64) -> bool {
+        const MODIFIERS: [VIRTUAL_KEY; 5] = [VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT, VK_CONTROL];
+        let kept = quiet < 2000 && self.eaten.iter().any(|e| *e);
+        !kept && !MODIFIERS.iter().any(|k| held(k.0)) && !(0..256).any(|k| self.down[k as usize] && held(k))
     }
     /// A release has to go where the press went. If Windows saw one and not the other, the key
     /// would stay down for every program.
@@ -215,6 +227,10 @@ impl Machine {
 
 thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
+    /// The key that is being passed on. While a hook is renewed there are two, and the old one gets it from the new one.
+    static PASSED: Cell<Option<(u32, u32, u32, usize)>> = const { Cell::new(None) };
+    /// When the last key was seen.
+    static LAST: Cell<u64> = const { Cell::new(0) };
 }
 
 const OURS: usize = 0x534d_4f4f;
@@ -242,44 +258,84 @@ pub fn busy() -> bool {
 
 unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        if code == HC_ACTION as i32 {
-            let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
-            if k.dwExtraInfo != OURS {
-                let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
-                let v = STATE.with_borrow_mut(|(m, post)| {
-                    let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
-                    let v = VIRTUAL_KEY(k.vkCode as u16);
-                    if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
-                        SNIP.store(GetTickCount64(), Relaxed);
-                    }
-                    m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) });
-                    if on.switching && !m.alt && !held(VK_MENU) {
-                        // Alt was released where we could not see it.
-                        SWITCHING.store(false, Relaxed);
-                        if let Some(p) = post.as_ref() {
-                            p(Key::SwitchDone);
-                        }
-                    }
-                    let v = m.step(k.vkCode as u16, down, &on);
-                    if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
-                        // Before the shell gets to it, so the next key already goes to the switcher.
-                        if matches!(key, Key::Switch(_)) {
-                            SWITCHING.store(true, Relaxed);
-                        }
-                        p(key);
-                    }
-                    v
-                });
-                if v.mask {
-                    mask_key();
-                }
-                if v.swallow {
-                    return LRESULT(1);
-                }
+        if code != HC_ACTION as i32 {
+            return CallNextHookEx(None, code, w, l);
+        }
+        let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+        let this = Some((k.vkCode, k.flags.0, k.time, k.dwExtraInfo));
+        if PASSED.get() != this && k.dwExtraInfo != OURS && answer(k, matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)) {
+            return LRESULT(1);
+        }
+        let before = PASSED.replace(this);
+        let r = CallNextHookEx(None, code, w, l);
+        PASSED.set(before);
+        r
+    }
+}
+/// Do what this key asks for; `true` when Windows is not to have it.
+fn answer(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    LAST.set(unsafe { GetTickCount64() });
+    let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+    let v = STATE.with_borrow_mut(|(m, post)| {
+        let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
+        let v = VIRTUAL_KEY(k.vkCode as u16);
+        if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
+            SNIP.store(LAST.get(), Relaxed);
+        }
+        m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) });
+        if on.switching && !m.alt && !held(VK_MENU) {
+            // Alt was released where we could not see it.
+            SWITCHING.store(false, Relaxed);
+            if let Some(p) = post.as_ref() {
+                p(Key::SwitchDone);
             }
         }
-        CallNextHookEx(None, code, w, l)
+        let v = m.step(k.vkCode as u16, down, &on);
+        if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
+            // Before the shell gets to it, so the next key already goes to the switcher.
+            if matches!(key, Key::Switch(_)) {
+                SWITCHING.store(true, Relaxed);
+            }
+            p(key);
+        }
+        v
+    });
+    if v.mask {
+        mask_key();
+    }
+    v.swallow
+}
+
+/// Another hook of ours, last in the row so that it comes first.
+fn set() -> Option<HHOOK> {
+    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) }.ok()
+}
+/// Windows drops a hook without a word when it answered too late a few times, as happens on a computer that is very busy.
+/// Whether it is still there cannot be asked, so there is a new one now and then. `false` when a key is held, or without
+/// success; what there was stays.
+fn renewed(h: &mut Option<HHOOK>) -> bool {
+    let held = |k: u16| unsafe { GetAsyncKeyState(k as i32) } < 0;
+    let quiet = unsafe { GetTickCount64() }.saturating_sub(LAST.get());
+    if !STATE.with_borrow(|(m, _)| m.idle(held, quiet)) {
+        return false;
+    }
+    let Some(new) = set() else { return false };
+    if let Some(old) = h.replace(new) {
+        unsafe {
+            // A key that is on its way to the old one still gets there.
+            let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            let _ = UnhookWindowsHookEx(old);
+        }
+    }
+    true
+}
+/// Set the hook anew as soon as no key is held: after sleep, or when Windows has answered a key that is ours.
+pub fn renew() {
+    let t = THREAD.load(Relaxed);
+    if t != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(t, RENEW, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -292,12 +348,19 @@ pub fn start(post: Post<Key>) {
     crate::util::thread("keys", move || unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
-        let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0);
+        let mut h = set();
+        let again = |timer, ms: u32| SetCoalescableTimer(None, timer, ms, None, ms / 2);
+        let mut timer = again(0, OFTEN);
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let _ = tx.send(());
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
-        if let Ok(h) = h {
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if matches!(m.message, WM_TIMER | RENEW) {
+                timer = again(timer, if renewed(&mut h) { OFTEN } else { SOON });
+            }
+        }
+        let _ = KillTimer(None, timer);
+        if let Some(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }
         THREAD.store(0, Relaxed);
@@ -405,6 +468,24 @@ mod tests {
         run(&mut m, &ALL, &[(LWIN, true), (0x4C, true)]);
         m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false });
         assert_eq!(m.step(0x41, true, &ALL), Verdict::default(), "just the letter a");
+    }
+    #[test]
+    fn the_hook_is_renewed_only_while_no_key_is_held() {
+        const NONE: fn(u16) -> bool = |_| false;
+        let mut m = Machine::default();
+        assert!(m.idle(NONE, 0));
+        // Pressed before we could see it.
+        assert!(!m.idle(|k| k == VK_SHIFT.0, 0));
+        run(&mut m, &ALL, &[(0x41, true)]);
+        assert!(!m.idle(|k| k == 0x41, 60_000));
+        assert!(m.idle(NONE, 0), "let go on the lock screen");
+        // Windows does not know that 3 is held, because we kept it.
+        run(&mut m, &ALL, &[(0x41, false), (LWIN, true), (0x33, true), (LWIN, false)]);
+        assert!(!m.idle(NONE, 500));
+        assert!(m.idle(NONE, 5000), "it would have repeated");
+        // What was held is still known afterwards.
+        assert!(run(&mut m, &ALL, &[(0x33, false)])[0].swallow);
+        assert!(m.idle(NONE, 0));
     }
     #[test]
     fn everything_off_changes_nothing() {

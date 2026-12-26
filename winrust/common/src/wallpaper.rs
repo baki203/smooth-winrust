@@ -97,6 +97,44 @@ pub fn end_slideshow() {
 /// then pointed Windows at a file that did not exist, and the desktop went black until the next reboot (#108, #111).
 /// `changed`: the wallpaper was just switched, so the copy is stale even if the new picture is an older file.
 pub fn bmp(changed: bool) -> Option<PathBuf> {
+    let shown = copy(changed);
+    publish_colors(shown.clone());
+    shown
+}
+
+/// The glass that follows the picture gets its colours. A wallpaper program of its own paints over ours and writes them itself.
+fn publish_colors(shown: Option<PathBuf>) {
+    let Some(p) = shown else { return };
+    std::thread::spawn(move || {
+        if crate::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("tapete.exe")) { return; }
+        if let Some(all) = pixels(&p) { crate::style::picture::publish(crate::style::picture::from_pixels(all)); }
+    });
+}
+
+/// The picture scaled down to 160 x 90, red first.
+fn pixels(p: &Path) -> Option<Vec<[u8; 3]>> {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    const W: i32 = 160;
+    const H: i32 = 90;
+    unsafe {
+        let (mut token, mut input): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
+        input.GdiplusVersion = 1;
+        if GdiplusStartup(&mut token, &input, ptr::null_mut()) != 0 { return None; }
+        let mut bits = vec![0u32; (W * H) as usize];
+        let (mut img, mut small, mut g) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let ok = GdipLoadImageFromFile(wide(&p.to_string_lossy()).as_ptr(), &mut img) == 0
+            && GdipCreateBitmapFromScan0(W, H, W * 4, 0x0026_200A /* PixelFormat32bppARGB */, bits.as_mut_ptr().cast(), &mut small) == 0
+            && GdipGetImageGraphicsContext(small.cast(), &mut g) == 0
+            && GdipDrawImageRectI(g, img, 0, 0, W, H) == 0;
+        if !g.is_null() { GdipDeleteGraphics(g); }
+        if !small.is_null() { GdipDisposeImage(small.cast()); }
+        if !img.is_null() { GdipDisposeImage(img); }
+        GdiplusShutdown(token);
+        ok.then(|| bits.iter().map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8]).collect())
+    }
+}
+
+fn copy(changed: bool) -> Option<PathBuf> {
     let src = source()?;
     let dst = copy_path()?;
     // the system wallpaper may be our own copy (rs-shell sets it): removing it here would delete the source
@@ -133,6 +171,8 @@ mod tests {
         let _ = std::fs::remove_file(&dst);
         super::to_bmp(src, &dst);
         assert_eq!(&std::fs::read(&dst).unwrap()[..2], b"BM");
+        let small = super::pixels(&dst).unwrap();
+        assert!(small.len() == 160 * 90 && small.iter().any(|p| p[2] > p[0]), "Windows' own picture is blue");
         let _ = std::fs::remove_file(dst);
     }
 }

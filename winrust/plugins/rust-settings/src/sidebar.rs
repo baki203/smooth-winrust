@@ -2,12 +2,14 @@
 //! badges, and the signed-in user (opens About).
 
 use super::*;
+use winrust_common::style::frosted;
 
-pub(super) const NAV_TOP: i32 = 138;
-pub(super) const NAV_H: i32 = 34;
-const FOOT: i32 = 62; // the user's strip at the bottom
+/// Where the pages begin and how tall one is.
+pub(super) fn nav_top() -> i32 { if frosted() { 144 } else { 138 } }
+pub(super) fn nav_h() -> i32 { if frosted() { 36 } else { 34 } } // all of them fit without scrolling
+pub(super) const FOOT: i32 = 62; // the user's strip at the bottom
 /// Top and bottom of the search pill.
-pub(super) const SEARCH: (i32, i32) = (92, 122);
+pub(super) fn search_at() -> (i32, i32) { if frosted() { (88, 128) } else { (92, 122) } }
 pub(super) const NAV_SEARCH: i32 = 102;
 
 /// What the pointer is over in the sidebar.
@@ -46,23 +48,24 @@ pub(super) fn logo(dpi: i32) -> RECT {
 
 fn search_pill(dpi: i32) -> RECT {
     let p = |v: i32| v * dpi / 96;
-    RECT { left: p(16), top: p(SEARCH.0), right: p(SIDE - 16), bottom: p(SEARCH.1) }
+    RECT { left: p(16), top: p(search_at().0), right: p(SIDE - 16), bottom: p(search_at().1) }
 }
 
 /// The text field inside the pill.
 fn field(dpi: i32) -> RECT {
     let (r, p) = (search_pill(dpi), |v: i32| v * dpi / 96);
+    if frosted() { return RECT { left: r.left + p(40), top: r.top + p(10), right: r.right - p(16), bottom: r.bottom - p(9) }; }
     RECT { left: r.left + p(32), top: r.top + p(6), right: r.right - p(12), bottom: r.bottom - p(5) }
 }
 
 fn user_pill(ch: i32, dpi: i32) -> RECT {
     let p = |v: i32| v * dpi / 96;
-    RECT { left: p(16), top: ch - p(46), right: p(SIDE - 16), bottom: ch - p(14) }
+    RECT { left: p(16), top: ch - p(if frosted() { 54 } else { 46 }), right: p(SIDE - 16), bottom: ch - p(14) }
 }
 
 /// How far the list can be scrolled (logical px) with `n` lines in a client area `ch` (logical px) high.
 pub(super) fn max_scroll(n: usize, ch: i32) -> i32 {
-    (NAV_TOP + NAV_H * n as i32 + 6 + FOOT - ch).max(0)
+    (nav_top() + nav_h() * n as i32 + 6 + FOOT - ch).max(0)
 }
 
 /// What is under (x, y) (device px).
@@ -78,10 +81,10 @@ pub(super) fn at(a: &App, x: i32, y: i32, ch: i32) -> Option<Nav> {
     if within(user_pill(ch, a.dpi)) {
         return Some(Nav::User);
     }
-    if x < p(12) || x >= p(SIDE - 12) || y < p(NAV_TOP) || y >= ch - p(FOOT) {
+    if x < p(12) || x >= p(SIDE - 12) || y < p(nav_top()) || y >= ch - p(FOOT) {
         return None;
     }
-    let line = |i: usize| p(NAV_TOP + NAV_H * i as i32) - p(a.nav_scroll);
+    let line = |i: usize| p(nav_top() + nav_h() * i as i32) - p(a.nav_scroll);
     (0..entries(&a.pages, &a.nav_query).len()).find(|&i| y >= line(i) && y < line(i + 1)).map(Nav::Item)
 }
 
@@ -93,8 +96,8 @@ pub(super) unsafe fn open(hwnd: HWND, i: usize) {
 
 /// The scroll position (logical px) nearest to `scroll` that shows line `i` whole in a client area `ch` high.
 fn scroll_to(i: usize, scroll: i32, ch: i32) -> i32 {
-    let top = NAV_H * i as i32;
-    scroll.max(NAV_TOP + top + NAV_H + 6 + FOOT - ch).min(top)
+    let top = nav_h() * i as i32;
+    scroll.max(nav_top() + top + nav_h() + 6 + FOOT - ch).min(top)
 }
 
 /// Keys of the search field: Up and Down pick a line, Enter opens the picked one, or the first; Enter and Esc end the search.
@@ -130,6 +133,7 @@ pub(super) unsafe fn focus_search(hwnd: HWND) {
             if ed.is_null() {
                 return;
             }
+            if frosted() { winrust_common::glass::child::edit(ed); }
             SendMessageW(ed, WM_SETFONT, font as usize, 0);
             SendMessageW(ed, EM_LIMITTEXT, 100, 0);
             EDIT_PROC.store(SetWindowLongPtrW(ed, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
@@ -169,9 +173,9 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
     let scroll = p(a.nav_scroll.clamp(0, max_scroll(list.len(), ch * 96 / a.dpi.max(1))));
     let hot = |n: Nav| if a.nav_hover == Some(n) { 1.0 } else { 0.0 };
     let (lg, sp, us, foot) = (logo(a.dpi), search_pill(a.dpi), user_pill(ch, a.dpi), ch - p(FOOT));
-    let tint = |c: u32| if t.square { t.accent } else if t.light { c } else { mix(c, rgb(255, 255, 255), 0.3) };
-    let row = |i: usize| RECT { left: p(16), top: p(NAV_TOP + NAV_H * i as i32) - scroll, right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H * (i as i32 + 1) - 3) - scroll };
-    let shown = |r: &RECT| r.bottom > p(NAV_TOP) && r.top < foot;
+    let tint = |c: u32| if frosted() { t.fg } else if t.square { t.accent } else if t.light { c } else { mix(c, rgb(255, 255, 255), 0.3) };
+    let row = |i: usize| RECT { left: p(16), top: p(nav_top() + nav_h() * i as i32) - scroll, right: p(SIDE - 16), bottom: p(nav_top() + nav_h() * (i as i32 + 1) - if frosted() { 0 } else { 3 }) - scroll };
+    let shown = |r: &RECT| r.bottom > p(nav_top()) && r.top < foot;
     let current = |e: &find::Hit| !a.home && e.page == a.page && e.name.is_empty();
     unsafe {
         let badges: Vec<(usize, overview::Badge, i32)> = list.iter().enumerate().filter(|(i, e)| e.name.is_empty() && shown(&row(*i))).filter_map(|(i, e)| {
@@ -194,34 +198,37 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
                 glass::fill_rounded_on(g, lg, t.fg, 0.05 * hot(Nav::Logo), rd(24));
             }
             let mark = RECT { left: lg.left + p(10), top: lg.top + p(12), right: lg.left + p(42), bottom: lg.top + p(44) };
-            glass::fill_rounded_on(g, mark, if t.light { t.accent } else { mix(t.accent, rgb(255, 255, 255), 0.25) }, if t.square { 1.0 } else { 0.75 }, rd(16));
+            if frosted() { glass::fill_rounded_on(g, mark, winrust_common::style::pal().active, 1.0, 1) }
+            else { glass::fill_rounded_on(g, mark, if t.light { t.accent } else { mix(t.accent, rgb(255, 255, 255), 0.25) }, if t.square { 1.0 } else { 0.75 }, rd(16)); }
             glass::field(g, sp, t, rd(30), hot(Nav::Search));
             if searching {
                 let r = RECT { left: sp.left + 1, top: sp.top + 1, right: sp.right - 1, bottom: sp.bottom - 1 };
                 glass::fill_rounded_on(g, r, t.card, 1.0, rd(30) - 2); // the solid colour of the edit control in it
             }
-            glass::fill_rounded_on(g, RECT { left: p(16), top: foot, right: p(SIDE - 16), bottom: foot + 1 }, t.fg, 0.13, 0);
+            if !frosted() { glass::fill_rounded_on(g, RECT { left: p(16), top: foot, right: p(SIDE - 16), bottom: foot + 1 }, t.fg, 0.13, 0); }
             glass::field(g, us, t, rd(16), hot(Nav::User));
         });
-        ink.icon(17.0, "\u{E713}", RECT { left: lg.left + p(10), top: lg.top + p(12), right: lg.left + p(42), bottom: lg.top + p(44) }, rgb(255, 255, 255), DT_CENTER);
+        ink.icon(17.0, "\u{E713}", RECT { left: lg.left + p(10), top: lg.top + p(12), right: lg.left + p(42), bottom: lg.top + p(44) }, if frosted() { t.fg } else { rgb(255, 255, 255) }, DT_CENTER);
         let tx = lg.left + p(52);
         ink.bold(14.0, t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", ko: "설정", uk: "Параметри"), RECT { left: tx, top: lg.top + p(9), right: lg.right - p(8), bottom: lg.top + p(29) }, t.fg, DT_LEFT);
         ink.body(12.0, t!("Обзор системы", "System overview", ja: "システムの概要", pt: "Visão geral do sistema", zh: "系统概览", cs: "Přehled systému", es: "Resumen del sistema", de: "Systemübersicht", fr: "Vue d’ensemble", tr: "Sisteme genel bakış", tw: "系統概觀", ko: "시스템 개요", uk: "Огляд системи"), RECT { left: tx, top: lg.top + p(28), right: lg.right - p(8), bottom: lg.top + p(47) }, t.dim, DT_LEFT);
-        ink.icon(14.0, "\u{E721}", RECT { right: sp.left + p(32), ..sp }, t.dim, DT_CENTER);
+        ink.icon(14.0, "\u{E721}", RECT { left: sp.left + if frosted() { p(8) } else { 0 }, right: sp.left + p(if frosted() { 40 } else { 32 }), ..sp }, t.dim, DT_CENTER);
         if !searching {
-            ink.body(13.5, t!("Поиск настроек", "Search settings", ja: "設定を検索", pt: "Buscar configurações", zh: "搜索设置", cs: "Hledat v nastavení", es: "Buscar ajustes", de: "Einstellungen suchen", fr: "Rechercher", tr: "Ayarlarda ara", tw: "搜尋設定", ko: "설정 검색", uk: "Пошук налаштувань"), RECT { left: sp.left + p(34), right: sp.right - p(54), ..sp }, t.dim, DT_LEFT);
-            ink.body(12.0, "Ctrl+K", RECT { right: sp.right - p(12), ..sp }, t.dim, DT_RIGHT);
+            ink.body(13.5, t!("Поиск настроек", "Search settings", ja: "設定を検索", pt: "Buscar configurações", zh: "搜索设置", cs: "Hledat v nastavení", es: "Buscar ajustes", de: "Einstellungen suchen", fr: "Rechercher", tr: "Ayarlarda ara", tw: "搜尋設定", ko: "설정 검색", uk: "Пошук налаштувань"), RECT { left: sp.left + p(if frosted() { 40 } else { 34 }), right: sp.right - p(if frosted() { 12 } else { 54 }), ..sp }, t.dim, DT_LEFT);
+            if !frosted() { ink.body(12.0, "Ctrl+K", RECT { right: sp.right - p(12), ..sp }, t.dim, DT_RIGHT); }
         }
         let user = user_name();
         let face = RECT { left: us.left + p(6), top: us.top + p(5), right: us.left + p(28), bottom: us.top + p(27) };
-        glass::with_canvas(mem, |g| glass::fill_rounded_on(g, face, if t.square { t.accent } else { rgb(132, 120, 226) }, 1.0, rd(22)));
-        ink.bold(12.0, &user.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), face, rgb(255, 255, 255), DT_CENTER);
+        let face = if frosted() { RECT { left: us.left + p(6), top: us.top + p(6), right: us.left + p(34), bottom: us.top + p(34) } } else { face };
+        glass::with_canvas(mem, |g| glass::fill_rounded_on(g, face, if frosted() { winrust_common::style::pal().active } else if t.square { t.accent } else { rgb(132, 120, 226) }, 1.0, rd(22)));
+        ink.bold(12.0, &user.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), face, if frosted() { t.fg } else { rgb(255, 255, 255) }, DT_CENTER);
         ink.body(13.5, &user, RECT { left: face.right + p(9), right: us.right - p(10), ..us }, t.fg, DT_LEFT);
 
         // the list, cut at its top and at the user's strip
-        let whole = std::mem::replace(&mut ink.clip, RECT { left: 0, top: p(NAV_TOP - 4), right: p(SIDE), bottom: foot });
+        let list_r = RECT { left: 0, top: p(nav_top() - 4).max(ink.clip.top), right: p(SIDE).min(ink.clip.right), bottom: foot.min(ink.clip.bottom) };
+        let whole = std::mem::replace(&mut ink.clip, list_r);
         let saved = SaveDC(mem);
-        IntersectClipRect(mem, 0, p(NAV_TOP - 4), p(SIDE), foot);
+        IntersectClipRect(mem, 0, p(nav_top() - 4), p(SIDE), foot);
         glass::with_canvas(mem, |g| {
             for (i, e) in list.iter().enumerate().filter(|(i, _)| shown(&row(*i))) {
                 if current(e) {
@@ -256,7 +263,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             }
         }
         if list.is_empty() {
-            ink.body(13.5, t!("Ничего не найдено", "Nothing found", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果", cs: "Nic nenalezeno", es: "Sin resultados", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Sonuç yok", tw: "找不到結果", ko: "결과 없음", uk: "Нічого не знайдено"), RECT { left: p(24), top: p(NAV_TOP), right: p(SIDE - 16), bottom: p(NAV_TOP + NAV_H) }, t.dim, DT_LEFT);
+            ink.body(13.5, t!("Ничего не найдено", "Nothing found", ja: "見つかりませんでした", pt: "Nada encontrado", zh: "未找到结果", cs: "Nic nenalezeno", es: "Sin resultados", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Sonuç yok", tw: "找不到結果", ko: "결과 없음", uk: "Нічого не знайдено"), RECT { left: p(24), top: p(nav_top()), right: p(SIDE - 16), bottom: p(nav_top() + nav_h()) }, t.dim, DT_LEFT);
         }
         ink.clip = whole;
         RestoreDC(mem, saved);
@@ -265,6 +272,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
 
 /// The green of "all is well" as text: darker on a light background.
 pub(super) fn good(t: &Theme) -> u32 {
+    if frosted() { return winrust_common::style::state(1, t.fg); }
     if t.light { rgb(20, 128, 54) } else { mix(winrust_common::style::GOOD, rgb(255, 255, 255), 0.25) }
 }
 
@@ -294,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_picked_line_is_scrolled_into_view_only_when_it_is_outside() {
-        assert_eq!((scroll_to(2, 0, 700), scroll_to(1, 500, 700)), (0, NAV_H));
+        assert_eq!((scroll_to(2, 0, 700), scroll_to(1, 500, 700)), (0, nav_h()));
         assert_eq!(scroll_to(19, 0, 500), max_scroll(20, 500));
     }
 
@@ -307,9 +315,9 @@ mod tests {
             let hit = |y: i32| at(&a, p(SIDE / 2), y, ch);
             assert_eq!((hit(p(40)), hit(p(100)), hit(ch - p(30))), (Some(Nav::Logo), Some(Nav::Search), Some(Nav::User)));
             for i in 0..n as i32 {
-                assert_eq!(hit(p(NAV_TOP + NAV_H * i) + p(NAV_H) / 2), Some(Nav::Item(i as usize)));
+                assert_eq!(hit(p(nav_top() + nav_h() * i) + p(nav_h()) / 2), Some(Nav::Item(i as usize)));
             }
-            assert_eq!(at(&a, p(SIDE), p(NAV_TOP + 5), ch), None);
+            assert_eq!(at(&a, p(SIDE), p(nav_top() + 5), ch), None);
             assert_eq!(max_scroll(n, 720), 0);
             // a short window: the last line comes into view at the end of the scroll
             let a = App { nav_scroll: max_scroll(n, 440), ..a };

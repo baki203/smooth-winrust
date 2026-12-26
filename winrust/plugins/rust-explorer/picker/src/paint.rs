@@ -9,6 +9,12 @@ unsafe fn label(dc:HDC,mut r:RECT,font:HFONT,value:&str,color:u32,align:u32) {
     SelectObject(dc,old);
 }
 
+pub(super) const PLACES:[&str;5]=["\u{e80f}","\u{e7f4}","\u{e896}","\u{e8a5}","\u{eb9f}"];
+
+pub(super) fn size(n:u64)->String {
+    if n>=1048576 {format!("{:.1} MiB",n as f64/1048576.0)} else if n>=1024 {format!("{} KiB",n.div_ceil(1024))} else {format!("{n} B")}
+}
+
 pub(super) unsafe fn draw(v:&View,item:&DRAWITEMSTRUCT) {
     let (dc,mut r,id)=(item.hDC,item.rcItem,item.CtlID as i32);
     let selected=item.itemState & ODS_SELECTED!=0;
@@ -27,9 +33,7 @@ pub(super) unsafe fn draw(v:&View,item:&DRAWITEMSTRUCT) {
         r.left+=v.px(28);
         r.right-=v.px(10);
         if !row.dir {
-            let size=if row.size>=1048576 {format!("{:.1} MiB",row.size as f64/1048576.0)}
-                else if row.size>=1024 {format!("{} KiB",row.size.div_ceil(1024))}else{format!("{} B",row.size)};
-            label(dc,r,v.font,&size,p.dim,DT_RIGHT);
+            label(dc,r,v.font,&size(row.size),p.dim,DT_RIGHT);
             r.right-=v.px(115);
         }
         label(dc,r,v.font,&row.name,p.text,DT_LEFT);
@@ -37,7 +41,7 @@ pub(super) unsafe fn draw(v:&View,item:&DRAWITEMSTRUCT) {
         let mut align=DT_CENTER;
         if (PLACE..PLACE+5).contains(&id) {
             r.left+=v.px(10);
-            let icon=["\u{e80f}","\u{e7f4}","\u{e896}","\u{e8a5}","\u{eb9f}"][(id-PLACE) as usize];
+            let icon=PLACES[(id-PLACE) as usize];
             label(dc,r,v.glyphs,icon,p.accent,DT_LEFT);
             r.left+=v.px(27);
             align=DT_LEFT;

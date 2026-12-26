@@ -56,14 +56,14 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         }
         WM_CTLCOLOREDIT => {
             let dc = wp as HDC;
-            SetTextColor(dc, crate::ui::pal().text);
-            SetBkColor(dc, crate::ui::pill());
-            if EDIT_BRUSH.get() == 0 { EDIT_BRUSH.set(CreateSolidBrush(crate::ui::pill()) as isize); }
+            SetTextColor(dc, winrust_common::glass::raw(crate::ui::pal().text));
+            SetBkColor(dc, crate::ui::field_bg());
+            if EDIT_BRUSH.get() == 0 { EDIT_BRUSH.set(CreateSolidBrush(crate::ui::field_bg()) as isize); }
             EDIT_BRUSH.get()
         }
         WM_SIZE => { layout(h); 0 }
         WM_ERASEBKGND => 1, // WM_PAINT covers it all, double buffered
-        WM_PAINT => { paint(h); 0 }
+        WM_PAINT => { winrust_common::glass::child::paint(h, |dc| paint(h, dc)); 0 }
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp as *mut MINMAXINFO);
             mm.ptMinTrackSize = POINT { x: crate::ui::sc(820), y: crate::ui::sc(420) };

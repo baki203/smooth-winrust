@@ -1,6 +1,6 @@
 //! Owner-draw menu measuring, painting, and native popup window framing.
 #![allow(unsafe_op_in_unsafe_fn)]
-use super::{bitmap_info, chrome, ours, parts, sc};
+use super::{Entry, bitmap_info, chrome, ours, parts, sc};
 use crate::ui::{fill, pal, text, ui_face};
 use std::{cell::Cell, ptr};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::{Controls::*, WindowsAndMessaging::*}};
@@ -64,6 +64,7 @@ unsafe extern "system" fn visit(hwnd: HWND, lp: LPARAM) -> i32 {
 /// `DRAWITEMSTRUCT::hwndItem` holds the menu's `HMENU`, not a window, which is why the popups are looked up by class:
 /// every menu, submenus included, is a `#32768` window of this thread.
 unsafe fn shape() {
+    if crate::ui::frosted() { return winrust_common::glass::menu::wrap(); }
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     let mut f = Found { hwnds: [ptr::null_mut(); 8], n: 0 };
     EnumThreadWindows(GetCurrentThreadId(), Some(visit), &mut f as *mut Found as LPARAM);
@@ -97,11 +98,11 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
             return true;
         }
         if let Some(width) = e.width {
-            (mi.itemWidth, mi.itemHeight) = (sc(width) as u32, sc(34) as u32);
+            (mi.itemWidth, mi.itemHeight) = (sc(width) as u32, sc(sizes()[1]) as u32);
             return true;
         }
         let dc = GetDC(h);
-        let f = font(14, if e.default { 600 } else { 400 }, ui_face()) as HFONT;
+        let f = font(sizes()[0], if e.default { 600 } else { crate::ui::body_weight() }, ui_face()) as HFONT;
         let old = SelectObject(dc, f);
         let (label, shortcut) = parts(e);
         let hint = if shortcut.is_empty() { 0 } else { sc(24) + label_width(dc, shortcut) };
@@ -115,34 +116,48 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         SelectObject(dc, old);
         DeleteObject(f);
         ReleaseDC(h, dc);
-        (mi.itemWidth, mi.itemHeight) = ((width + sc(76)) as u32, sc(34) as u32);
+        (mi.itemWidth, mi.itemHeight) = ((width + sc(if crate::ui::frosted() { 92 } else { 76 })) as u32, sc(sizes()[1]) as u32);
         return true;
     }
     let di = &*(lp as *const DRAWITEMSTRUCT);
     shape(); // every popup loses its frame, extension items included
     let Some(e) = ours(di.CtlType, di.itemData) else { return false };
-    let (dc, r) = (di.hDC, di.rcItem);
+    if crate::ui::frosted() {
+        winrust_common::glass::menu::through(di, |dc| row(dc, di, e));
+        if e.sub { ExcludeClipRect(di.hDC, di.rcItem.left, di.rcItem.top, di.rcItem.right, di.rcItem.bottom); }
+    } else {
+        row(di.hDC, di, e);
+    }
+    true
+}
+
+/// The sizes of a row: its text and symbol, its height, the inset of the highlight, where symbol and text begin.
+fn sizes() -> [i32; 5] { if crate::ui::frosted() { [15, 40, 8, 24, 52] } else { [14, 34, 4, 12, 44] } }
+
+unsafe fn row(dc: HDC, di: &DRAWITEMSTRUCT, e: &Entry) {
+    let (r, glass) = (di.rcItem, crate::ui::frosted());
+    let [size, _, inset, at, from] = sizes();
     fill(dc, r, pal().bg, 0);
-    if chrome::is_pad(e) { return true; }
+    if chrome::is_pad(e) { return; }
     if e.sep {
         let y = (r.top + r.bottom) / 2;
-        fill(dc, RECT { left: r.left + sc(12), top: y, right: r.right - sc(12), bottom: y + 1 }, pal().line, 0);
-        return true;
+        fill(dc, RECT { left: r.left + sc(at), top: y, right: r.right - sc(at), bottom: y + 1 }, pal().line, 0);
+        return;
     }
     if di.itemState & ODS_SELECTED != 0 && !e.off {
-        fill(dc, RECT { left: r.left + sc(4), top: r.top + sc(1), right: r.right - sc(4), bottom: r.bottom - sc(1) }, pal().hover, sc(8));
+        fill(dc, RECT { left: r.left + sc(inset), top: r.top + sc(!glass as i32), right: r.right - sc(inset), bottom: r.bottom - sc(!glass as i32) }, if glass { pal().active } else { pal().hover }, sc(8));
     }
     let disabled = di.itemState & (ODS_GRAYED | ODS_DISABLED) != 0;
     let (label, shortcut) = parts(e);
     SetBkMode(dc, TRANSPARENT as i32);
-    let (f_txt, f_glyph) = (font(14, if e.default { 600 } else { 400 }, ui_face()) as HFONT, font(15, 400, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_glyph) = (font(size, if e.default { 600 } else { crate::ui::body_weight() }, ui_face()) as HFONT, font(if glass { 16 } else { 15 }, 400, winrust_common::style::icon_face()) as HFONT);
     let old = SelectObject(dc, f_glyph);
     let ink = if e.off { winrust_common::style::mix(pal().bg, pal().dim, 0.55) } else { pal().text };
-    let icon = RECT { left: r.left + sc(12), right: r.left + sc(36), ..r };
+    let icon = RECT { left: r.left + sc(at - if glass { 4 } else { 0 }), right: r.left + sc(at + if glass { 20 } else { 24 }), ..r };
     let bitmap = e.icon.as_ref().map_or(e.bitmap, super::assets::Icon::bitmap);
     if !bitmap.is_null() { bitmap_icon(dc, bitmap, icon); }
-    else { text(dc, e.glyph, icon, if e.off { ink } else { pal().dim }, DT_CENTER); }
-    let right = RECT { left: r.right - sc(32), right: r.right - sc(8), ..r };
+    else { text(dc, e.glyph, icon, if e.off || glass { ink } else { pal().dim }, DT_CENTER); }
+    let right = RECT { left: r.right - sc(20 + at), right: r.right - sc(at - 4), ..r };
     let checked = e.checked || di.itemState & ODS_CHECKED != 0;
     let checkmark = e.checkmarks[checked as usize];
     if !checkmark.is_null() {
@@ -154,7 +169,7 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     if e.sub { text(dc, "\u{E76C}", right, pal().dim, DT_CENTER); }
 
     SelectObject(dc, f_txt);
-    let mut bounds = RECT { left: r.left + sc(44), right: r.right - sc(30), ..r };
+    let mut bounds = RECT { left: r.left + sc(from), right: r.right - sc(if glass { 24 } else { 30 }), ..r };
     if !shortcut.is_empty() {
         let mut sr = bounds;
         SetTextColor(dc, pal().dim);
@@ -167,8 +182,7 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     SelectObject(dc, old);
     DeleteObject(f_txt);
     DeleteObject(f_glyph);
-    if e.sub {
+    if e.sub && !glass {
         ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); // keeps the system from painting its own arrow over ours
     }
-    true
 }

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
@@ -118,6 +118,10 @@ pub fn work(q: &[String]) -> Answer {
         "apps" => words(all_apps().into_iter().flat_map(app_words).collect()),
         "recent" => words(os::apps::recent(6).into_iter().flat_map(<[String; 2]>::from).collect()),
         "name" => words(vec![os::apps::sender_name(arg(1))]),
+        "get" => words(match os::web::get(arg(1)) {
+            Ok(text) => vec![text],
+            Err(e) => vec![e.message(), e.code().0.to_string()],
+        }),
         "wallpaper" => {
             let small = os::wallpaper::pixels(&os::wallpaper::current(number(1), number(2)), 320, 180);
             let blurred = (3..q.len()).step_by(4).map(|i| {
@@ -172,6 +176,20 @@ pub fn sender_name(link: &Link) -> impl Fn(&str) -> String + Send + use<> {
             let _ = tx.send(a.words.into_iter().next());
         });
         rx.recv().ok().flatten().unwrap_or_default()
+    }
+}
+
+/// A document from the web. The helper fetches it, because whoever does keeps some 20 libraries for that, 1 MB. Waits for the
+/// answer.
+pub fn get(link: &Link, url: &str) -> windows::core::Result<String> {
+    let (tx, rx) = channel();
+    link.helper.ask(vec!["get".into(), url.into()], move |a| {
+        let _ = tx.send(a.words);
+    });
+    match rx.recv().unwrap_or_default().as_slice() {
+        [text] => Ok(text.clone()),
+        [why, code] => Err(windows::core::Error::new(windows::core::HRESULT(code.parse().unwrap_or(E_FAIL.0)), why)),
+        _ => Err(E_FAIL.into()),
     }
 }
 
@@ -242,20 +260,14 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+pub fn stats(link: &Link) -> Worker<Option<bool>> {
     let link = link.clone();
-    thread("stats", move || {
-        let mut s = os::stats::Sampler::default();
-        while let Ok(mut top) = rx.recv() {
-            while let Ok(t) = rx.try_recv() {
-                top = t;
-            }
-            let now = s.sample();
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
-        }
-    });
-    tx
+    let mut s = os::stats::Sampler::default();
+    Worker::new("stats", move |all| {
+        let now = s.sample();
+        let top = all.into_iter().next_back().flatten();
+        link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+    })
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
@@ -355,13 +367,13 @@ pub fn weather(link: &Link, t: &Town) {
         t.lat, t.lon
     );
     let link = link.clone();
-    thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+    thread("weather", move || link.send(Msg::Weather(get(&link, &url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
     let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
-    thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
+    thread("towns", move || link.send(Msg::Towns(get(&link, &url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
 /// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
 pub fn calendars(link: &Link, urls: Vec<String>) {
@@ -373,7 +385,7 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let mut all = vec![];
         for u in &urls {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
+            let text = match get(&link, u) {
                 Ok(t) if t.contains("BEGIN:VCALENDAR") => {
                     let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
                     t
@@ -396,7 +408,7 @@ pub fn github(link: &Link, user: &str) {
     let url = format!("https://github.com/users/{user}/contributions");
     let link = link.clone();
     thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
+        if let Ok(t) = get(&link, &url) {
             link.send(Msg::Github(feeds::contributions(&t)));
         }
     });
@@ -452,7 +464,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         }
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
+                true => usage::own(&fetched(&link, s), s, os::util::now()),
                 false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
             };
             found.own.push(own.len());
@@ -470,13 +482,13 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     });
 }
 /// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
+fn fetched(link: &Link, url: &str) -> String {
     static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
     let mut kept = KEPT.lock().unwrap();
     if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
         return k.2.clone();
     }
-    let text = os::web::get(url).unwrap_or_default();
+    let text = get(link, url).unwrap_or_default();
     kept.retain(|k| k.0 != url);
     kept.push((url.into(), Instant::now(), text.clone()));
     text
@@ -532,6 +544,14 @@ pub fn choose_icon(link: &Link, id: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_goes_wrong_in_the_helper_comes_back_as_it_was() {
+        // Nothing is fetched unencrypted, so this never leaves the computer.
+        let a = work(&["get".into(), "http://localhost/".into()]);
+        assert_eq!(a.words.get(1), Some(&windows::Win32::Foundation::E_INVALIDARG.0.to_string()));
+        let missing = windows::core::Error::from_hresult(windows::core::HRESULT("-2145844844".parse().unwrap()));
+        assert!(os::web::missing(&missing));
+    }
     #[test]
     fn apps_come_back_from_the_helper_as_they_went() {
         let e = Entry { key: "2Mail".into(), name: "Mail 2".into(), place: r"C:\Mail".into(), icon: r"C:\Mail\m.exe,0".into(), command: "msi".into() };

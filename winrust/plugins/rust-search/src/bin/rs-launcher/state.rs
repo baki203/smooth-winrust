@@ -28,9 +28,15 @@ pub(crate) fn c_dim() -> Rgb {
     cr(pal().dim)
 }
 pub(crate) fn c_faint() -> Rgb {
+    if frosted() { return c_dim(); } // fainter text drowns on glass
     cr(mixc(pal().dim, pal().bg, 0.4))
 }
+/// The Glass style is on.
+pub(crate) fn frosted() -> bool {
+    winrust_common::style::frosted()
+}
 pub(crate) fn c_menu_bg() -> Rgb {
+    if frosted() { return cr(pal().hover); }
     cr(mixc(pal().bg, pal().line, 0.5))
 }
 pub(crate) fn c_menu_hot() -> Rgb {

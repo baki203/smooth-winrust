@@ -21,7 +21,7 @@ pub(super) struct Panel {
 pub(super) unsafe fn resize(hw: HWND, expanded: bool) {
     let mut r = RECT::default();
     GetWindowRect(hw, &mut r);
-    let height = ui::sc(if expanded { 420 } else { 236 });
+    let height = if ui::frosted() { ui::sc(if expanded { 416 } else { 232 }) + winrust_common::glass::frame::shift(hw) } else { ui::sc(if expanded { 420 } else { 236 }) };
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     if GetMonitorInfoW(MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST), &mut monitor) != 0 {
         r.top = r.top.min(monitor.rcWork.bottom - height).max(monitor.rcWork.top);

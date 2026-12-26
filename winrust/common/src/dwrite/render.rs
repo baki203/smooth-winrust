@@ -34,7 +34,7 @@ struct TextFrame {
 
 mod frame;
 mod runs;
-pub use frame::{begin_text_frame, finish_text_frame};
+pub use frame::{begin_text_frame, begin_text_in, finish_text_frame};
 pub use runs::{Run, draw_runs, draw_text_batch};
 
 unsafe fn active_font(dc: HDC) -> Option<FontSpec> {
@@ -154,6 +154,7 @@ pub unsafe fn draw_text_clipped(
             *slot = None;
             return false;
         }
+        if !premul { unsafe { eng.edges() } }
         unsafe {
             rt.BeginDraw();
             brush.SetColor(&d2d_col);

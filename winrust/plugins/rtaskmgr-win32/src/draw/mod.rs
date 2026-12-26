@@ -1,6 +1,7 @@
 //! Отрисовка страниц: боковая панель, шапка, таблицы, «Производительность», «Что тормозит», «Параметры».
 use crate::{data::*, model::*, ui::*};
 
+pub mod glass;
 mod graph;
 mod overlays;
 mod perf_items;
@@ -16,7 +17,8 @@ pub use perf_layout::{PerfItem, PerfKind, graph_span, perf_kinds, perf_layout, p
 use perf_layout::mem_dimm_facts;
 pub use perf_view::{GLayout, GraphSpec};
 
-pub const ROW_H: f64 = 28.0;
+/// Высота строки таблицы (логические px); в стиле «Стекло» — как в проводнике.
+pub fn row_h() -> f64 { if glass() { 44.0 } else { 28.0 } }
 pub const NAV_W: f64 = 48.0;
 pub const NAV_W_OPEN: f64 = 220.0;
 pub const BAND_H: f64 = 52.0;
@@ -31,6 +33,7 @@ pub fn perf_items(d: &Data) -> Vec<PerfItem<'_>> {
 }
 
 pub fn series_color(i: usize, dark: bool) -> Rgb {
+    if glass() { return Rgb::from(winrust_common::style::variant().graph); }
     let c = [Rgb(10, 132, 255), Rgb(94, 92, 230), Rgb(48, 209, 88), Rgb(255, 159, 10), Rgb(191, 90, 242)][i.min(4)]; // Apple system blue, indigo, green, orange, purple
     if dark { c } else { c.lerp(Rgb(0, 0, 0), 0.18) }
 }
@@ -53,6 +56,9 @@ pub(super) fn agg_value(d: &Data, m: Metric) -> f64 {
 }
 
 pub(super) fn agg_text(d: &Data, m: Metric) -> String {
+    // nothing instead of a zero that is none, in the first second
+    let known = match m { Metric::Mem => d.ticks > 0, Metric::Cpu => !d.series.cpu.is_empty(), _ => d.counted };
+    if !known { return String::new(); }
     // the network header shows the speed: a share of the link rounds to "0%" for most traffic
     if m == Metric::Net {
         return crate::model::fmt_net_ru(d.sample.net.as_ref().map_or(0.0, |n| n.rx + n.tx), d.sample.net.is_some());
@@ -107,7 +113,8 @@ pub(super) fn draw_vbar(g: &G, track: R, content: f64, scroll: f64, active: bool
     let max_scroll = content - area;
     let ty = track.t as f64 + (scroll / max_scroll) * (area - thumb_h);
     let w = if active { g.px(6.0) } else { g.px(3.0) };
-    g.round(R::new(track.r - w - g.px(2.0), ty as i32, track.r - g.px(2.0), (ty + thumb_h) as i32), g.px(2.0), Some(g.th.dim.lerp(g.th.bg, if active { 0.0 } else { 0.35 })), None);
+    let w = if glass() { g.px(6.0) } else { w };
+    g.round(R::new(track.r - w - g.px(2.0), ty as i32, track.r - g.px(2.0), (ty + thumb_h) as i32), if glass() { w } else { g.px(2.0) }, Some(g.th.dim.lerp(g.th.bg, if active { 0.0 } else if glass() { 0.55 } else { 0.35 })), None);
 }
 
 /// Splits a horizontal header line `[l, r)` between a left title and a right label without needless ellipsis.

@@ -10,6 +10,7 @@ mod buttons;
 mod cache;
 mod decode;
 mod frame;
+mod full;
 mod render;
 mod wndproc;
 use std::{
@@ -123,14 +124,13 @@ pub(crate) fn go(hwnd: HWND, to: impl FnOnce(usize, usize) -> usize) {
 /// (scale, x, y) of the picture inside a client area of cw x ch.
 pub(crate) fn view(a: &App, cw: f64, ch: f64) -> Option<(f64, f64, f64)> {
     let i = a.img.as_ref()?;
-    let z = a.zoom.unwrap_or_else(|| (cw / i.w as f64).min(ch / i.h as f64).min(1.0));
+    let z = a.zoom.unwrap_or_else(|| (cw / i.w as f64).min(ch / i.h as f64).min(if full::is_full() { 8.0 } else { 1.0 })); // full screen fills the screen
     Some((z, (cw - i.w as f64 * z) / 2.0 + a.off.0, (ch - i.h as f64 * z) / 2.0 + a.off.1))
 }
 
 /// File, place in the folder, size and the zoom it is shown at.
 pub(crate) fn title(hwnd: HWND) {
-    let mut rc: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetClientRect(hwnd, &mut rc) };
+    let rc = winrust_common::glass::frame::content(hwnd);
     let update = APP.with_borrow_mut(|a| {
         let t = match (a.files.get(a.idx), &a.img) {
             (Some(p), img) => {
@@ -166,6 +166,8 @@ fn main() {
         if hwnd.is_null() { return; }
         winrust_common::icons::apply(hwnd, 1);
         frame::apply(hwnd);
+        winrust_common::glass::frame::adopt(hwnd, winrust_common::glass::frame::Dress { glyph: "\u{E91B}", below: true, ..Default::default() });
+        winrust_common::place_kept::remember(hwnd);
         ShowWindow(hwnd, SW_SHOW);
         if let Some(p) = std::env::args_os().nth(1) {
             open(hwnd, Path::new(&p));

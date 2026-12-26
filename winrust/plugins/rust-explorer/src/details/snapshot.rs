@@ -129,7 +129,7 @@ pub(super) fn snapshot() -> Info {
 /// The Properties button: a fixed-width button at the bottom left, whatever the pane width.
 pub(super) fn btn_rect(cr: RECT) -> RECT {
     let pad = sc(16);
-    let bh = sc(32);
+    let bh = ui::pick(32, 40);
     let top = (cr.bottom - pad - bh).max(pad);
     let right = (pad + sc(BTN_W_DIP)).min(cr.right - pad);
     RECT { left: pad, top, right, bottom: top + bh }
@@ -167,6 +167,8 @@ pub(super) unsafe fn paint_image(dc: HDC, bmp: HBITMAP, x: i32, y: i32, bw: i32,
     let (w, h) = (bm.bmWidth, bm.bmHeight);
     let s = (bw as f32 / w as f32).min(bh as f32 / h as f32).min(1.0);
     let (dw, dh) = (((w as f32 * s).round() as i32).max(1), ((h as f32 * s).round() as i32).max(1));
+    let at = RECT { left: x + (bw - dw) / 2, top: y + (bh - dh) / 2, right: x + (bw - dw) / 2 + dw, bottom: y + (bh - dh) / 2 + dh };
+    winrust_common::glass::opaque(dc, at);
     let src = CreateCompatibleDC(dc);
     let o = SelectObject(src, bmp as _);
     AlphaBlend(dc, x + (bw - dw) / 2, y + (bh - dh) / 2, dw, dh, src, 0, 0, w, h, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 });

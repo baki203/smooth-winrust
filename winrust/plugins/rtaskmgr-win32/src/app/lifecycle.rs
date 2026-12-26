@@ -51,7 +51,7 @@ impl App {
             return;
         }
         if !sys::run_task(&cmd) {
-            self.toast(&tf!("Не удалось запустить: {cmd}", "Could not start: {cmd}", ja: "起動できませんでした: {cmd}", pt: "Não foi possível iniciar: {cmd}", zh: "无法启动：{cmd}", es: "No se pudo iniciar: {cmd}", tw: "無法啟動：{cmd}", uk: "Не вдалося запустити: {cmd}"));
+            self.toast(&tf!("Не удалось запустить: {cmd}", "Could not start: {cmd}", ja: "起動できませんでした: {cmd}", pt: "Não foi possível iniciar: {cmd}", zh: "无法启动：{cmd}", es: "No se pudo iniciar: {cmd}", de: "Start fehlgeschlagen: {cmd}", tw: "無法啟動：{cmd}", uk: "Не вдалося запустити: {cmd}"));
         }
     }
 
@@ -65,8 +65,14 @@ impl App {
         if self.run_rect.get() != r || self.run_input.visible() != show {
             self.run_rect.set(r);
             let lg = |v: i32| (v as f64 / s).round() as i32;
-            self.run_input.set_position(lg(r.l) + 2, lg(r.t) + 4);
-            self.run_input.set_size((lg(r.w()) - 4).max(40) as u32, 22);
+            if glass() {
+                self.run_input.set_position(lg(r.l) + 16, lg(r.t) + 10);
+                self.run_input.set_size((lg(r.w()) - 32).max(40) as u32, 21);
+            } else {
+                self.run_input.set_position(lg(r.l) + 2, lg(r.t) + 4);
+                self.run_input.set_size((lg(r.w()) - 4).max(40) as u32, 22);
+            }
+            hide_border(&self.run_input);
             self.run_input.set_visible(show);
         }
     }
@@ -96,18 +102,39 @@ impl App {
         let th = crate::ui::current_theme(dark);
         self.ui.borrow_mut().th = th;
         if let Some(h) = self.win.handle.hwnd() {
-            sys::set_titlebar(h, th);
+            if glass() { unsafe { winrust_common::glass::dress(h as _) } } else { sys::set_titlebar(h, th) }
         }
         unsafe {
-            let old = self.edit_brush.replace(winapi::um::wingdi::CreateSolidBrush(th.panel.c()) as isize);
+            let old = self.edit_brush.replace(winapi::um::wingdi::CreateSolidBrush(winrust_common::glass::raw(th.panel.c())) as isize);
             if old != 0 {
                 winapi::um::wingdi::DeleteObject(old as _);
             }
         }
         set_menu_theme(th.dark);
+        self.fonts.refresh(self.scale);
+        self.style_inputs();
         self.invalidate();
         for h in [self.search.handle.hwnd(), self.run_input.handle.hwnd()].into_iter().flatten() {
             unsafe { InvalidateRect(h, null(), 1) };
+        }
+    }
+
+    /// Поля ввода в стиле: на стекле — его шрифт и его прозрачность.
+    fn style_inputs(&self) {
+        self.search_rect.set(R::new(0, 0, 0, 0)); // место у каждого стиля своё
+        self.run_rect.set(R::new(0, 0, 0, 0));
+        if glass() {
+            // the whole sentence does not fit into the pill
+            self.search.set_placeholder_text(Some(t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索", es: "Buscar", de: "Suchen", fr: "Rechercher", tr: "Ara", tw: "搜尋", ko: "검색", uk: "Пошук")));
+        }
+        for h in [self.search.handle.hwnd(), self.run_input.handle.hwnd()].into_iter().flatten() {
+            unsafe {
+                if glass() {
+                    winrust_common::glass::child::edit(h as _);
+                    winrust_common::glass::ground(h as _, self.ui.borrow().th.panel.c());
+                    SendMessageW(h, WM_SETFONT, self.fonts.get(Font::Ui) as usize, 1);
+                }
+            }
         }
     }
 
@@ -146,7 +173,14 @@ impl App {
         d.cfg.sort = sc;
         d.cfg.desc = sd;
         d.cfg.rules = d.rules.clone();
-        let (p, s) = (self.win.position(), self.win.size());
+        let (p, mut s) = (self.win.position(), self.win.size());
+        if let Some(h) = self.win.handle.hwnd().filter(|_| glass()) {
+            // the next start adds Windows' frame to the size again, and on glass the page has its place
+            let mut r = winapi::shared::windef::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            unsafe { AdjustWindowRectEx(&mut r, GetWindowLongW(h, GWL_STYLE) as u32, 0, GetWindowLongW(h, GWL_EXSTYLE) as u32) };
+            let less = |v: u32, by: i32| (v as i32 - (by as f64 / self.scale).round() as i32).max(1) as u32;
+            s = (less(s.0, r.right - r.left), less(s.1, r.bottom - r.top));
+        }
         if p.0 > -10000 && s.0 > 100 {
             d.cfg.pos = p;
             d.cfg.size = s;
@@ -181,7 +215,7 @@ impl App {
         let title = t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器", es: "Administrador de tareas", de: "Task-Manager", fr: "Gestionnaire des tâches", tr: "Görev Yöneticisi", tw: "工作管理員", uk: "Диспетчер завдань");
         let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let h = self.win.handle.hwnd().unwrap_or(std::ptr::null_mut());
-        let to_tray = match unsafe { MessageBoxW(h, w(text).as_ptr(), w(title).as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION) } {
+        let to_tray = match unsafe { winrust_common::glass::MessageBoxW(h as _, w(text).as_ptr(), w(title).as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION) } {
             IDYES => true,
             IDNO => false,
             _ => return None,
@@ -204,6 +238,17 @@ impl App {
     }
 }
 
+
+/// Рамку поле рисует само, внутри себя: на стекле её срезает область окна.
+pub(super) fn hide_border(input: &nwg::TextInput) {
+    let Some(h) = input.handle.hwnd() else { return };
+    unsafe {
+        let mut r = std::mem::zeroed();
+        GetClientRect(h, &mut r);
+        let part = if glass() { winapi::um::wingdi::CreateRectRgn(2, 0, r.right - 2, r.bottom) } else { std::ptr::null_mut() };
+        SetWindowRgn(h, part, 1);
+    }
+}
 
 pub(super) fn follows_changed_theme(mode: u8, dark: bool, system_dark: impl FnOnce() -> bool) -> bool {
     mode == 2 && dark != system_dark()

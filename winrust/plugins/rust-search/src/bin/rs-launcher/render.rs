@@ -41,7 +41,7 @@ pub(crate) unsafe fn paint(h: HWND) {
     let bmp = CreateCompatibleBitmap(dc, w, hgt);
     let old = SelectObject(mem, bmp);
     draw(mem, w, hgt, &v);
-    BitBlt(dc, 0, 0, w, hgt, mem, 0, 0, SRCCOPY);
+    if frosted() { winrust_common::glass::show(dc, &rc, mem) } else { BitBlt(dc, 0, 0, w, hgt, mem, 0, 0, SRCCOPY); }
     SelectObject(mem, old);
     DeleteObject(bmp);
     DeleteDC(mem);
@@ -55,6 +55,9 @@ pub(crate) unsafe fn fill(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: Rgb) {
 }
 
 pub(crate) unsafe fn round_rect(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgb) {
+    // on glass controls are round to the full, bigger things have the radius of a card
+    let dpi = if frosted() { windows_sys::Win32::UI::HiDpi::GetDpiForSystem().max(96) as f32 / 96.0 } else { 1.0 };
+    let r = if !frosted() { r } else if h <= 64.0 * dpi { h.min(w) / 2.0 } else { winrust_common::style::ROUND.card as f32 * dpi };
     let r = if style().square() { 0.5 } else { r }; // a hair of a radius: zero-size arcs would drop the whole shape
     let mut path: *mut GpPath = null_mut();
     GdipCreatePath(FillModeAlternate, &mut path);
@@ -94,8 +97,11 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     GdipCreateFromHDC(dc, &mut g);
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     let outline = cr(mixc(pal().bg, pal().text, if style().light() { 0.31 } else { 0.37 }));
+    // on glass the edge is the window's
+    if !frosted() {
     round_rect(g, 0., 0., w as f32, hgt as f32, RADIUS as f32 * s, outline);
     round_rect(g, 1., 1., (w - 2) as f32, (hgt - 2) as f32, (RADIUS as f32 * s - 1.).max(1.), c_bg());
+    }
     for i in 0..v.history.len() {
         let rc = chip(i, v.history.len(), s);
         round_rect(g, rc.left as f32, rc.top as f32, (rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32, 12. * s, c_sel());
@@ -103,7 +109,7 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     if nrows > 0 && v.purge.is_none() {
         let y = rows_top as f32 + v.sel_f * row_h;
         round_rect(g, p(PAD) as f32, y + 2.0 * s, (w - 2 * p(PAD)) as f32, row_h - 4.0 * s, 10.0 * s, c_sel());
-        round_rect(g, p(PAD + 4) as f32, y + row_h / 2.0 - 10.0 * s, 3.0 * s, 20.0 * s, 1.5 * s, c_accent());
+        if !frosted() { round_rect(g, p(PAD + 4) as f32, y + row_h / 2.0 - 10.0 * s, 3.0 * s, 20.0 * s, 1.5 * s, c_accent()); }
     }
     GdipDeleteGraphics(g);
 
@@ -206,7 +212,12 @@ pub(crate) unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         let mut g: *mut GpGraphics = null_mut();
         GdipCreateFromHDC(dc, &mut g);
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        round_rect(g, l as f32, t as f32, mw as f32, mh as f32, 10.0 * s, c_border());
+        if frosted() {
+            // a sheet of its own over the rows
+            fill(dc, l, t, l + mw, t + mh, c_bg());
+        } else {
+            round_rect(g, l as f32, t as f32, mw as f32, mh as f32, 10.0 * s, c_border());
+        }
         round_rect(g, (l + 1) as f32, (t + 1) as f32, (mw - 2) as f32, (mh - 2) as f32, 9.0 * s, c_menu_bg());
         round_rect(g, (l + pad) as f32, (t + pad + hot as i32 * ih) as f32, (mw - 2 * pad) as f32, ih as f32, 7.0 * s, c_menu_hot());
         GdipDeleteGraphics(g);

@@ -25,7 +25,7 @@ impl App {
             g.text(R::new(tx, r.t + g.px(30.0), r.r - g.px(6.0), r.t + g.px(48.0)), &it.line1, Font::Small, th.dim);
             g.text(R::new(tx, r.t + g.px(46.0), r.r - g.px(6.0), r.t + g.px(64.0)), &it.line2, Font::Small, th.dim);
         }
-        if !summary {
+        if !summary && !glass() {
             g.vline(lay.perf_list.r, lay.perf_list.t, lay.perf_list.b, th.border);
         }
 
@@ -64,6 +64,18 @@ impl App {
                 let cy = pl.comp_y - sy;
                 g.text(R::new(m.l, cy, m.r, cy + g.px(18.0)), cap, Font::Small, th.dim);
                 let br = R::new(m.l, cy + g.px(22.0), m.r, cy + g.px(22.0) + g.px(28.0));
+                if glass() {
+                    // one meter: the parts in ever weaker tones of the same colour
+                    let bar = R::new(br.l, br.t + g.px(4.0), br.r, br.t + g.px(12.0));
+                    g.round(bar, bar.h(), Some(winrust_common::style::tone(|v| v.track, 0).into()), None);
+                    let mut ends = segs.iter().scan(0.0, |sum, s| { *sum += s.0; Some(*sum) }).collect::<Vec<f32>>();
+                    for i in (0..ends.len()).rev() {
+                        let c = segs[i].1.lerp(th.bg, 0.3 * i as f32);
+                        g.round(R::new(bar.l, bar.t, bar.l + (bar.w() as f32 * ends[i].min(1.0)) as i32, bar.b), bar.h(), Some(c), None);
+                    }
+                    ends.clear();
+                }
+                if !glass() {
                 g.fill(br, th.bg.lerp(th.text, 0.06));
                 let mut x = br.l;
                 for (frac, color) in segs {
@@ -72,6 +84,7 @@ impl App {
                     x += w;
                 }
                 g.frame(br, th.border);
+                }
             }
             // крупные показатели слева и перечень сведений справа
             let (mut bx, mut by) = (m.l, pl.stats_y - sy);

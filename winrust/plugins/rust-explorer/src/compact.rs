@@ -48,11 +48,21 @@ pub(crate) const COMPACT_SPACING: Spacing = Spacing {
     nav_head: 24, nav_row: 26, nav_drive: 46, nav_bar: 24,
 };
 
+/// The Glass style: rows of 44 px without a gap, 36 px when compact (the list adds a pixel to its own).
+pub(crate) const GLASS: Spacing = Spacing {
+    details_row_h: 43, card_top: 0, card_bottom: 0, grid_gap_x: 12, grid_gap_y: 8, label_gap: 8,
+    nav_head: 40, nav_row: 44, nav_drive: 68, nav_bar: 38,
+};
+pub(crate) const GLASS_COMPACT: Spacing = Spacing {
+    details_row_h: 35, card_top: 0, card_bottom: 0, grid_gap_x: 8, grid_gap_y: 4, label_gap: 4,
+    nav_head: 32, nav_row: 36, nav_drive: 60, nav_bar: 32,
+};
+
 /// The spacing of the switch's position `compact`.
 pub(crate) fn metrics(compact: bool) -> Spacing { if compact { COMPACT_SPACING } else { NORMAL } }
 
 /// The spacing in effect now.
-pub(crate) fn cur() -> Spacing { metrics(on()) }
+pub(crate) fn cur() -> Spacing { if crate::ui::frosted() { if on() { GLASS_COMPACT } else { GLASS } } else { metrics(on()) } }
 
 /// Held by the tests that switch the spacing or measure rows by it: they run at the same time.
 #[cfg(test)]

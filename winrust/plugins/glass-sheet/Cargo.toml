@@ -1,0 +1,26 @@
+[package]
+name = "glass-sheet"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "glasblatt"
+crate-type = ["cdylib"]
+
+[dependencies]
+winrust-common = { path = "../../common", features = ["glass"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true # panic stays "unwind": a panic must stop at the C boundary, not end the program that loaded this
+
+[lints.clippy]
+# Handles are raw pointers everywhere in this WinAPI code; the rest are layout taste, not bugs.
+not_unsafe_ptr_arg_deref = "allow"
+collapsible_if = "allow"
+
+[workspace]

@@ -119,11 +119,14 @@ pub(crate) fn spawn_hq_scale(hwnd: HWND, img: Arc<decode::Img>, key: cache::Scal
     });
 }
 
-/// Computes the desired WIC cache key when zoomed out (`z < 1.0`), along with the full-image clipped blit rect
+/// Shown through WIC's filter: every smaller picture, and one that full screen makes larger. Zoomed in by hand the pixels stay sharp.
+fn filtered(a: &App, z: f64) -> bool { z < 1.0 || z > 1.0 && a.zoom.is_none() }
+
+/// Computes the desired WIC cache key for a filtered picture, along with the full-image clipped blit rect
 /// and whether the key covers the whole picture (allowing instant panning without re-scaling).
 pub(crate) fn wanted_scale(a: &App, cw: i32, ch: i32) -> Option<(cache::ScaleKey, BlitRect, bool)> {
     let (z, x, y) = view(a, cw as f64, ch as f64)?;
-    if z >= 1.0 {
+    if !filtered(a, z) {
         return None;
     }
     let i = a.img.as_ref()?;
@@ -148,19 +151,29 @@ pub(crate) unsafe fn blit_dib(mem: HDC, sw: i32, sh: i32, px: &[u8], dst_x: i32,
 }
 
 pub(crate) unsafe fn paint(hwnd: HWND) {
+    if winrust_common::style::frosted() {
+        // the picture lies below the title row and stays solid; only what is around it is glass
+        return unsafe { winrust_common::glass::child::paint(hwnd, |dc| picture(hwnd, dc)) };
+    }
     unsafe {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        picture(hwnd, dc);
+        EndPaint(hwnd, &ps);
+    }
+}
+
+unsafe fn picture(hwnd: HWND, dc: HDC) {
+    unsafe {
+        let frosted = winrust_common::style::frosted();
+        let rc = winrust_common::glass::frame::content(hwnd);
         let (cw, ch) = (rc.right, rc.bottom);
         thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
         let mem = FRAME.with(|f| f.get(dc, cw, ch));
-        if mem.is_null() {
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        let b = CreateSolidBrush(BG[2] as u32 | (BG[1] as u32) << 8 | (BG[0] as u32) << 16);
+        if mem.is_null() { return; }
+        let full = crate::full::is_full(); // black around the picture, nothing of the desktop
+        if full && frosted { winrust_common::glass::opaque(dc, rc); }
+        let b = CreateSolidBrush(if full { 0 } else if frosted { winrust_common::style::pal().bg } else { BG[2] as u32 | (BG[1] as u32) << 8 | (BG[0] as u32) << 16 });
         FillRect(mem, &rc, b);
         DeleteObject(b as _);
         let mut start_hq: Option<(Arc<decode::Img>, cache::ScaleKey)> = None;
@@ -168,7 +181,12 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         APP.with_borrow_mut(|a| {
             if let Some((z, x, y)) = view(a, cw as f64, ch as f64) {
                 let Some(i) = a.img.clone() else { return };
-                if z < 1.0 {
+                if frosted {
+                    let down = winrust_common::glass::frame::shift(hwnd);
+                    let r = RECT { left: x.max(0.0) as i32, top: y.max(0.0) as i32 + down, right: (x + i.w as f64 * z).ceil().min(cw as f64) as i32, bottom: (y + i.h as f64 * z).ceil().min(ch as f64) as i32 + down };
+                    winrust_common::glass::opaque(dc, r);
+                }
+                if filtered(a, z) {
                     let Some((key, r, is_full)) = wanted_scale(a, cw, ch) else { return };
                     if let Some(p) = a.small.get(key) {
                         if is_full {
@@ -210,7 +228,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             } else {
                 let old = SelectObject(mem, a.font as _);
                 SetBkMode(mem, TRANSPARENT as _);
-                SetTextColor(mem, 0x93_8e_8e);
+                SetTextColor(mem, if frosted { winrust_common::style::pal().dim } else { 0x93_8e_8e });
                 let mut r = rc;
                 let t = wide(if a.files.is_empty() { winrust_common::t!("Откройте фото этой программой или перетащите его сюда", "Open a picture with this program, or drop one here", ja: "このプログラムで画像を開くか、ここにドロップしてください", pt: "Abra uma imagem com este programa ou solte uma aqui", zh: "用它打开一张图片，或把图片拖到这里", es: "Abre una imagen con este programa o suéltala aquí", de: "Öffnen Sie ein Bild mit diesem Programm oder ziehen Sie eines hierher", fr: "Ouvrez une image avec ce programme ou déposez-la ici", tr: "Bu programla bir resim aç veya buraya sürükle", tw: "使用此程式開啟圖片，或將圖片拖曳至此", uk: "Відкрийте фото цією програмою або перетягніть його сюди") } else { &a.note });
                 DrawTextW(mem, t.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -223,8 +241,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             SetTimer(hwnd, TIMER_HQ, HQ_DELAY_MS, None);
         }
         buttons::draw(mem, cw, ch);
-        FRAME.with(|f| f.show(dc, &rc));
-        EndPaint(hwnd, &ps);
+        if frosted { BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY); } else { FRAME.with(|f| f.show(dc, &rc)); }
     }
 }
 

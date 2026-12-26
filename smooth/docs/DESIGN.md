@@ -87,6 +87,12 @@ Direct2D draws into composition surfaces. The device is WARP, Windows' software 
 rarely change, and on the computer this was written on the driver of a hardware device alone took the program from 31 to 110 MB. The blur, the springs and the blending are done by
 the compositor on the graphics card either way. The device can be lost at any time, so everything on it can be rebuilt.
 
+After every painting the rasteriser keeps 2 MB to work in, so `Gfx::rest` gives them back a tenth of a second later; that costs 0.2 ms.
+What the devices themselves keep of everything ever painted with them cannot be asked back. So once nothing but the bar is left on the
+screen, `App::fresh` replaces them and paints the bar again in the same turn. That takes 8 ms, and nobody sees it: the compositor shows
+what was painted at the end of a turn, all at once. The device cannot be let go of altogether, as long as numbers on the bar change
+every other second, and the surfaces would not live without it either.
+
 Icons are taken straight from the files they are in. The usual way, `IShellItemImageFactory`, leaves every icon it has touched in a list of the shell's, at
 256×256 and for as long as the process lives, which made 48 MB for some 230 apps.
 
@@ -110,12 +116,33 @@ Four things learned the hard way:
 
 Slow work (files, network, icons, sound, media) lives on other threads and answers with messages.
 
+## Memory
+
+A process that does nothing takes 0.5 MB, each library some 40 KB on top of it (half of that for the tables of the processor), and each
+thread 60 KB. So:
+
+- `crates/link` stands in for the crate `windows-link`. A library of Windows is loaded with the first call into it, not at the start.
+  The guard therefore gets by with 0.6 MB instead of 2.3.
+- What only waits shares one thread (`platform/watch.rs`). What has something to do now and then gets a thread for as long as that
+  takes (`util::Worker`).
+- What brings many libraries along is done by the helper (`shell/helper.rs`), which ends 12 seconds after the last question: asking the
+  shell about apps, and fetching from the web (20 libraries, 1 MB). Starting apps is not: that takes 50 libraries and 3 MB for good with
+  the first one, but Windows may ask something before it starts a program, and only lets the one that was clicked come forward.
+- The picture under the pointer of a drag is drawn by a part of the shell that takes 1.7 MB, so it is only there during a drag.
+- Pictures that are not on their way to the screen are packed, all of them in one piece.
+
+To see where memory goes, count the private bytes, not the working set, and look at them region by region.
+
 ## Keys
 
 The low-level keyboard hook has a thread to itself and only runs a small state machine (`platform/keys.rs`, tested key by key). If the hook did
 not return within the time Windows allows, it would be removed without notice, so nothing else may happen there. The machine also compares
 its idea of the held keys with the real one, since key releases disappear behind the lock screen and administrator prompts. And a release always
 goes where its press went: if Windows saw Ctrl go down and not come up, it would stay down for every program.
+
+On a computer that is very busy the hook can be late all the same, and nobody is told that it is gone. So it is set anew every ten seconds,
+after sleep and when somebody comes back to the session: first the new one, then the old one goes, and only while no key is held. If Start of
+Windows comes up although the Windows key is ours, WinRust closes it and says so (`Call::Start`); then Smooth opens its own and sets the hook at once.
 
 ## Handing on the keyboard
 

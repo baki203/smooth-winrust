@@ -64,8 +64,8 @@ struct Lay { pills: [RECT; 3], browse: RECT, create: RECT, cancel: RECT }
 
 /// Three fields under their labels, the target's with "Browse…" beside it.
 fn lay(w: i32, h: i32) -> Lay {
-    let (pad, bw, bh) = (ui::sc(24), ui::sc(92), ui::sc(32));
-    let pills = [40, 106, 172].map(|y| RECT { left: pad, top: ui::sc(y), right: w - pad, bottom: ui::sc(y) + bh });
+    let (pad, bw, bh) = (ui::sc(24), ui::pick(92, 120), ui::pick(32, 40));
+    let pills = if ui::frosted() { [28, 100, 172] } else { [40, 106, 172] }.map(|y| RECT { left: pad, top: ui::sc(y), right: w - pad, bottom: ui::sc(y) + bh });
     let browse = RECT { left: w - pad - bw, ..pills[0] };
     let bottom = h - ui::sc(20);
     let create = RECT { left: w - pad - bw, top: bottom - bh, right: w - pad, bottom };
@@ -74,18 +74,14 @@ fn lay(w: i32, h: i32) -> Lay {
 }
 
 unsafe fn client(win: HWND) -> RECT {
-    let mut rc: RECT = std::mem::zeroed();
-    GetClientRect(win, &mut rc);
-    rc
+    winrust_common::glass::frame::content(win)
 }
 
-unsafe fn paint(win: HWND) {
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let dc = BeginPaint(win, &mut ps);
+unsafe fn paint(win: HWND, dc: HDC) {
     let (rc, p) = (client(win), ui::pal());
     ui::fill(dc, rc, p.bg, 0);
     let l = lay(rc.right, rc.bottom);
-    let (f_lbl, f_btn) = (ui::font(13, 400, ui::ui_face()) as HFONT, ui::font(14, 400, ui::ui_face()) as HFONT);
+    let (f_lbl, f_btn) = (ui::font(ui::body_px(), 400, ui::ui_face()) as HFONT, ui::font(if ui::frosted() { 15 } else { 14 }, 400, ui::ui_face()) as HFONT);
     let old = SelectObject(dc, f_lbl);
     SetBkMode(dc, TRANSPARENT as i32);
     let labels = [
@@ -99,7 +95,7 @@ unsafe fn paint(win: HWND) {
         ui::fill(dc, *pill, ui::pill(), ui::sc(8));
     }
     let (error, hot) = DLG.with_borrow(|d| d.as_ref().map_or((String::new(), 0), |d| (d.error.clone(), d.hot)));
-    if !error.is_empty() { ui::text(dc, &error, line(l.pills[2].bottom + ui::sc(6)), ERROR_RED, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS); }
+    if !error.is_empty() { ui::text(dc, &error, line(l.pills[2].bottom + ui::sc(6)), winrust_common::style::state(2, ERROR_RED), DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS); }
     SelectObject(dc, f_btn);
     button(dc, l.browse, t!("Обзор…", "Browse…", ja: "参照…", pt: "Procurar…", zh: "浏览…", es: "Examinar…", de: "Durchsuchen…", fr: "Parcourir…", tr: "Gözat…", tw: "瀏覽…", ko: "찾아보기…", uk: "Огляд…"), false, hot == BROWSE);
     button(dc, l.cancel, cancel_label(), false, hot == CANCEL);
@@ -107,7 +103,6 @@ unsafe fn paint(win: HWND) {
     SelectObject(dc, old);
     DeleteObject(f_lbl as _);
     DeleteObject(f_btn as _);
-    EndPaint(win, &ps);
 }
 
 unsafe fn text_of(edit: HWND) -> String {
@@ -162,11 +157,11 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: usize, lp: isize) -> LRE
         was.is_some_and(|w| w.1)
     };
     match msg {
-        WM_PAINT => { paint(win); 0 }
+        WM_PAINT => { winrust_common::glass::child::paint(win, |dc| paint(win, dc)); 0 }
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, ui::pal().text);
-            SetBkColor(wp as HDC, ui::pill());
+            SetTextColor(wp as HDC, winrust_common::glass::raw(ui::pal().text));
+            SetBkColor(wp as HDC, ui::field_bg());
             DLG.with_borrow(|d| d.as_ref().map_or(0, |d| d.brush as LRESULT))
         }
         WM_COMMAND if wp >> 16 == EN_CHANGE => {
@@ -221,17 +216,19 @@ pub(super) unsafe fn ask(h: HWND, dir: &Path) -> Option<PathBuf> {
     let (x, y) = appchooser::centred(owner, ww, wh);
     let win = CreateWindowExW(ex, class.as_ptr(), w(title()).as_ptr(), style, x, y, ww, wh, owner, ptr::null_mut(), inst, ptr::null());
     if win.is_null() { return None; }
-    let (font, rc) = (ui::font(14, 400, ui::ui_face()), client(win));
+    ui::dialog_frame(win, "\u{E71B}");
+    let (font, rc, down) = (ui::font(if ui::frosted() { 15 } else { 14 }, 400, ui::ui_face()), client(win), winrust_common::glass::frame::shift(win));
     let mut id = ID_EDIT;
     let edits = lay(rc.right, rc.bottom).pills.map(|p| {
-        let (dx, dy) = (ui::sc(10), ui::sc(5));
-        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, p.left + dx, p.top + dy, p.right - p.left - 2 * dx, p.bottom - p.top - 2 * dy, win, id as _, inst, ptr::null());
+        let (dx, dy) = (ui::pick(10, 16), ui::pick(5, 9));
+        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, p.left + dx, p.top + dy + down, p.right - p.left - 2 * dx, p.bottom - p.top - 2 * dy, win, id as _, inst, ptr::null());
         SendMessageW(e, WM_SETFONT, font as usize, 1);
         SetWindowSubclass(e, Some(dlg_edit_proc), id, 0);
+        winrust_common::glass::child::edit(e);
         id += 1;
         e
     });
-    DLG.set(Some(Dlg { win, edits, dir: dir.to_path_buf(), error: String::new(), busy: false, done: false, made: None, hot: 0, tracking: false, brush: CreateSolidBrush(ui::pill()) }));
+    DLG.set(Some(Dlg { win, edits, dir: dir.to_path_buf(), error: String::new(), busy: false, done: false, made: None, hot: 0, tracking: false, brush: CreateSolidBrush(ui::field_bg()) }));
     ui::dark_title(win);
     if !owner.is_null() { EnableWindow(owner, 0); }
     ShowWindow(win, SW_SHOW);

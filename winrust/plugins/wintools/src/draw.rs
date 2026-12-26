@@ -11,8 +11,8 @@ pub struct Font(pub HFONT);
 
 impl Font {
     pub fn new(face: &str, pt: i32, weight: i32) -> Self {
-        let height = -px(pt) * 4 / 3;
-        Font(unsafe { CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, w(face).as_ptr()) })
+        let height = if glass() && pt <= 10 { -px(15) } else { -px(pt) * 4 / 3 };
+        Font(unsafe { CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, winrust_common::style::text_quality(), 0, w(face).as_ptr()) })
     }
 }
 
@@ -32,6 +32,11 @@ pub fn fill(dc: HDC, r: &RECT, colour: u32) {
 
 /// A rounded rectangle; `radius` is the corner's diameter, as RoundRect takes it.
 pub fn round(dc: HDC, r: &RECT, radius: i32, back: u32, border: Option<u32>) {
+    if glass() {
+        // smooth edges, controls round to the full; a border would be a second line inside the glass
+        let high = r.bottom - r.top;
+        return unsafe { winrust_common::glass::draw::round(dc, *r, back, if radius <= 0 { 0 } else if high <= px(64) { high } else { px(winrust_common::style::ROUND.card) }) };
+    }
     unsafe {
         let (pen, brush) = (CreatePen(PS_SOLID, 1, border.unwrap_or(back)), CreateSolidBrush(back));
         let (op, ob) = (SelectObject(dc, pen), SelectObject(dc, brush));
@@ -73,7 +78,8 @@ pub fn width(dc: HDC, s: &str, f: &Font) -> i32 {
 
 /// One icon-font glyph centred in `r`.
 pub fn glyph(dc: HDC, g: &str, r: RECT, colour: u32, pt: i32) {
-    text(dc, g, r, colour, &Font::new(ICONS, pt, 400), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let f = Font(unsafe { CreateFontW(-px(pt) * 4 / 3, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, winrust_common::style::text_quality(), 0, w(ICONS).as_ptr()) });
+    text(dc, g, r, colour, &f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 /// This tool's icon at `size` pixels.
@@ -102,14 +108,7 @@ pub fn card() -> u32 {
 
 /// WM_PAINT of a whole window through a back buffer; `f` draws in client coordinates.
 pub fn paint(h: HWND, f: impl FnOnce(HDC, RECT)) {
-    unsafe {
-        let mut ps: PAINTSTRUCT = std::mem::zeroed();
-        let dc = BeginPaint(h, &mut ps);
-        let mut r: RECT = std::mem::zeroed();
-        GetClientRect(h, &mut r);
-        buffered(dc, r, f);
-        EndPaint(h, &ps);
-    }
+    unsafe { winrust_common::glass::child::paint(h, |dc| buffered(dc, winrust_common::glass::frame::content(h), f)) };
 }
 
 /// Draws `r` of `dc` off screen first, so nothing flickers.

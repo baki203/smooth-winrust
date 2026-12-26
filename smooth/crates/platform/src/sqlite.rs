@@ -5,18 +5,15 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::SystemTime;
 
-#[link(name = "winsqlite3", kind = "raw-dylib")]
-extern "system" {
-    fn sqlite3_open_v2(path: *const c_char, db: *mut *mut c_void, flags: c_int, vfs: *const c_char) -> c_int;
-    fn sqlite3_close(db: *mut c_void) -> c_int;
-    fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, len: c_int, st: *mut *mut c_void, tail: *mut *const c_char) -> c_int;
-    fn sqlite3_bind_int64(st: *mut c_void, i: c_int, v: i64) -> c_int;
-    fn sqlite3_step(st: *mut c_void) -> c_int;
-    fn sqlite3_column_count(st: *mut c_void) -> c_int;
-    fn sqlite3_column_blob(st: *mut c_void, i: c_int) -> *const c_void;
-    fn sqlite3_column_bytes(st: *mut c_void, i: c_int) -> c_int;
-    fn sqlite3_finalize(st: *mut c_void) -> c_int;
-}
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_open_v2(path: *const c_char, db: *mut *mut c_void, flags: c_int, vfs: *const c_char) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_close(db: *mut c_void) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, len: c_int, st: *mut *mut c_void, tail: *mut *const c_char) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_bind_int64(st: *mut c_void, i: c_int, v: i64) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_step(st: *mut c_void) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_column_count(st: *mut c_void) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_column_blob(st: *mut c_void, i: c_int) -> *const c_void);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_column_bytes(st: *mut c_void, i: c_int) -> c_int);
+windows_core::link!("winsqlite3.dll" "system" fn sqlite3_finalize(st: *mut c_void) -> c_int);
 const READONLY: c_int = 1;
 const ROW: c_int = 100;
 const DONE: c_int = 101;

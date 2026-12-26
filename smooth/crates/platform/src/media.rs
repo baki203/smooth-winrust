@@ -1,8 +1,8 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
+use crate::util::Worker;
 use crate::Post;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::*;
@@ -97,11 +97,11 @@ struct Transport {
     token: i64,
 }
 impl Transport {
-    fn new(key: u64, session: Session, tx: &Sender<Cmd>) -> Result<Self> {
+    fn new(key: u64, session: Session, tx: &Worker<Cmd>) -> Result<Self> {
         let app = session.SourceAppUserModelId()?.to_string();
         let tx = tx.clone();
         let token = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx.send(Cmd::Players);
+            tx.send(Cmd::Players);
             Ok(())
         }))?;
         Ok(Self { key, app, session, token })
@@ -176,11 +176,11 @@ struct Watch {
     tokens: [i64; 3],
 }
 impl Watch {
-    fn new(session: Session, tx: &Sender<Cmd>) -> Result<Watch> {
+    fn new(session: Session, tx: &Worker<Cmd>) -> Result<Watch> {
         let send = |c: Cmd| {
             let tx = tx.clone();
             move || {
-                let _ = tx.send(c);
+                tx.send(c);
                 Ok(())
             }
         };
@@ -227,108 +227,116 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
     })
 }
 
-pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
-    let (tx, rx) = channel();
-    let own = tx.clone();
-    crate::util::thread("media", move || {
-        let Ok(m) = Manager::RequestAsync().and_then(|a| a.join()) else { return };
-        let send = own.clone();
+struct Players {
+    m: Manager,
+    watch: Option<Watch>,
+    picked: Option<String>,
+    song: (String, String, Option<Arc<Pixels>>),
+    last: Option<Track>,
+    transports: Vec<Transport>,
+    players: Vec<Player>,
+    sequence: u64,
+    all: Vec<Session>,
+    post: Post<Option<Track>>,
+    post_players: Post<Vec<Player>>,
+}
+impl Players {
+    fn new(me: &Worker<Cmd>, post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Option<Players> {
+        let m = Manager::RequestAsync().and_then(|a| a.join()).ok()?;
+        let tx = me.clone();
         let _ = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = send.send(Cmd::Sessions);
+            tx.send(Cmd::Sessions);
             Ok(())
         }));
-        let send = own.clone();
+        let tx = me.clone();
         let _ = m.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = send.send(Cmd::Sessions);
+            tx.send(Cmd::Sessions);
             Ok(())
         }));
-        let mut watch: Option<Watch> = None;
-        let mut picked: Option<String> = None;
-        let mut song = (String::new(), String::new(), None);
-        let mut last: Option<Track> = None;
-        let mut cmd = Cmd::Sessions;
-        let mut transports = Vec::new();
-        let mut players = Vec::new();
-        let mut sequence = 0;
-        let mut all: Vec<Session> = vec![];
-        loop {
-            if cmd == Cmd::Sessions {
-                all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
-                // A stale preview click must never control a replacement session.
-                transports = all
-                    .iter()
-                    .filter_map(|s| {
-                        sequence += 1;
-                        Transport::new(sequence, s.clone(), &own).ok()
-                    })
-                    .collect();
-            }
-            if let Cmd::Preview(key, button) = cmd {
-                if let Some(p) = transports.iter().find(|p| p.key == key) {
-                    let _ = p.press(button);
-                }
-            }
-            if matches!(cmd, Cmd::Sessions | Cmd::Players) {
-                let next: Vec<_> = transports.iter().filter_map(|p| p.state().ok()).collect();
-                if players != next {
-                    players = next;
-                    post_players(players.clone());
-                }
-            }
-            let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-            if cmd == Cmd::Other && all.len() > 1 {
-                let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
-                picked = Some(name(&all[(at + 1) % all.len()]));
-            }
-            if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
-                let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
-                if !same {
-                    watch = chosen.and_then(|c| Watch::new(c, &own).ok());
-                    cmd = Cmd::Song;
-                }
-            }
-            if let Some(w) = &watch {
-                let s = &w.session;
-                let _ = match cmd {
-                    Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
-                    Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
-                    Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
-                    Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
-                    _ => Ok(()),
-                };
-                if cmd == Cmd::Song {
-                    if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
-                        let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
-                        let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
-                        let new = p.Thumbnail().ok().and_then(|t| cover(&t));
-                        // Keep the same picture object when nothing changed, so nothing is redrawn.
-                        let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
-                        if !keep {
-                            song = (title, artist, new.map(Arc::new));
-                        }
-                    }
-                }
-            } else {
-                song = Default::default();
-            }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
-            if now != last {
-                last = now.clone();
-                post(now);
-            }
-            cmd = match rx.recv() {
-                Ok(c) => c,
-                Err(_) => break,
+        Some(Players { m, watch: None, picked: None, song: Default::default(), last: None, transports: vec![], players: vec![], sequence: 0, all: vec![], post, post_players })
+    }
+    fn turn(&mut self, me: &Worker<Cmd>, mut cmd: Cmd) {
+        if cmd == Cmd::Sessions {
+            self.all = self.m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
+            // A stale preview click must never control a replacement session.
+            let transport = |s: &Session| {
+                self.sequence += 1;
+                Transport::new(self.sequence, s.clone(), me).ok()
             };
-            // Players announce every change several times over.
-            while cmd == Cmd::Changed {
-                match rx.try_recv() {
-                    Ok(c) => cmd = c,
-                    Err(_) => break,
-                }
+            self.transports = self.all.iter().filter_map(transport).collect();
+        }
+        if let Cmd::Preview(key, button) = cmd {
+            if let Some(p) = self.transports.iter().find(|p| p.key == key) {
+                let _ = p.press(button);
             }
         }
+        if matches!(cmd, Cmd::Sessions | Cmd::Players) {
+            let next: Vec<_> = self.transports.iter().filter_map(|p| p.state().ok()).collect();
+            if self.players != next {
+                self.players = next;
+                (self.post_players)(self.players.clone());
+            }
+        }
+        let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+        if cmd == Cmd::Other && self.all.len() > 1 {
+            let at = self.watch.as_ref().and_then(|w| self.all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
+            self.picked = Some(name(&self.all[(at + 1) % self.all.len()]));
+        }
+        if matches!(cmd, Cmd::Sessions | Cmd::Other) || self.watch.is_none() {
+            let chosen = self.picked.as_ref().and_then(|p| self.all.iter().find(|s| name(s) == *p).cloned()).or_else(|| self.m.GetCurrentSession().ok());
+            let same = matches!((&self.watch, &chosen), (Some(w), Some(c)) if w.session == *c);
+            if !same {
+                self.watch = chosen.and_then(|c| Watch::new(c, me).ok());
+                cmd = Cmd::Song;
+            }
+        }
+        if let Some(w) = &self.watch {
+            let s = &w.session;
+            let _ = match cmd {
+                Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
+                Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
+                Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
+                Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
+                _ => Ok(()),
+            };
+            if cmd == Cmd::Song {
+                if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
+                    let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
+                    let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
+                    let new = p.Thumbnail().ok().and_then(|t| cover(&t));
+                    // Keep the same picture object when nothing changed, so nothing is redrawn.
+                    let keep = self.song.0 == title && self.song.1 == artist && self.song.2.as_deref() == new.as_ref();
+                    if !keep {
+                        self.song = (title, artist, new.map(Arc::new));
+                    }
+                }
+            }
+        } else {
+            self.song = Default::default();
+        }
+        let now = self.watch.as_ref().and_then(|w| read(&w.session, &self.song, self.all.len()).ok()).filter(|t| !t.title.is_empty());
+        if now != self.last {
+            self.last = now.clone();
+            (self.post)(now);
+        }
+    }
+}
+
+pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Worker<Cmd> {
+    let mut players = None;
+    let w = Worker::staying("media", move |me, all| {
+        if players.is_none() {
+            players = Players::new(me, post.clone(), post_players.clone());
+        }
+        let p = players.as_mut()?;
+        for (i, c) in all.iter().enumerate() {
+            // Players announce every change several times over.
+            if *c != Cmd::Changed || i + 1 == all.len() {
+                p.turn(me, *c);
+            }
+        }
+        None
     });
-    tx
+    w.send(Cmd::Sessions);
+    w
 }

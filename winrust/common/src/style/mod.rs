@@ -16,6 +16,8 @@ mod own;
 mod palette;
 mod storage;
 mod themes;
+mod variants;
+pub mod picture;
 mod windows_looks;
 mod classic;
 pub use classic::finish;
@@ -32,7 +34,7 @@ pub use bar::{
 pub use corners::{CORNERS, Corners, corners, try_set_corners};
 pub use fonts::{
     custom_ui_font, icon_face, load_private_fonts, mac_face, sans_face, set_custom_ui_font,
-    system_font_substitute, ui_face,
+    system_font_substitute, text_quality, ui_face,
 };
 pub use glass::{
     DOCK_HEIGHTS, DOCK_ICONS, GLASS_DEFAULT, GlassCfg, START_LINKS, START_LINKS_DEFAULT,
@@ -47,6 +49,7 @@ pub use palette::{
 };
 pub use storage::{SHARED_FILES, data_dir, data_file, is_writable, write_atomic_bytes};
 pub use themes::{Theme, reset_all, save_themes, themes, themes_from_text, themes_text};
+pub use variants::{ROUND, Round, Tone, VARIANTS, Variant, main_button, over, state, tone, try_set_variant, variant, variant_at, variant_index, variant_pal, variants};
 pub use windows_looks::{
     WindowsLooks, following_windows, refresh_windows_look, set_windows_looks, windows_looks,
 };
@@ -74,9 +77,10 @@ pub enum Style {
     Mac,      // Oxid: a Liquid Glass dock hugging its icons, glass menus, Inter type
     Sakura,     // blush pink, light, with soft glows
     Lagoon,     // deep turquoise, dark, with soft glows
+    Glass,      // frosted glass over the blurred desktop, round controls; its looks are in variants.rs
 }
 
-pub const ALL: [Style; 13] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Sakura, Style::Lagoon];
+pub const ALL: [Style; 14] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Sakura, Style::Lagoon, Style::Glass];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -89,6 +93,7 @@ impl Style {
             Style::Ruby => "ruby",
             Style::Sakura => "sakura",
             Style::Lagoon => "lagoon",
+            Style::Glass => "glass",
             Style::Win98 => "win98",
             Style::Win7 => "win7",
             Style::Win11Light => "win11-light",
@@ -107,11 +112,12 @@ impl Style {
             Style::Ruby => crate::t!("Рубин", "Ruby", ja: "ルビー", pt: "Rubi", zh: "红宝石", es: "Rubí", de: "Rubin", fr: "Rubis", tr: "Yakut", tw: "紅寶石", ko: "루비", uk: "Рубін"),
             Style::Win98 => "Windows 98",
             Style::Win7 => "Windows 7",
-            Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色", es: "Windows 11 claro", tw: "Windows 11 淺色", uk: "Windows 11 (світла)"),
-            Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色", es: "Windows 11 oscuro", tw: "Windows 11 深色", uk: "Windows 11 (темна)"),
+            Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色", es: "Windows 11 claro", de: "Windows 11 Hell", tw: "Windows 11 淺色", uk: "Windows 11 (світла)"),
+            Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色", es: "Windows 11 oscuro", de: "Windows 11 Dunkel", tw: "Windows 11 深色", uk: "Windows 11 (темна)"),
             Style::Mac => "Oxid",
             Style::Sakura => crate::t!("Сакура", "Sakura", ja: "さくら", pt: "Sakura", zh: "樱花", es: "Sakura", tw: "櫻花", uk: "Сакура", fr: "Sakura", de: "Sakura", tr: "Sakura", ko: "벚꽃"),
             Style::Lagoon => crate::t!("Лагуна", "Lagoon", ja: "ラグーン", pt: "Lagoa", zh: "泻湖", es: "Laguna", tw: "潟湖", uk: "Лагуна", fr: "Lagon", de: "Lagune", tr: "Lagün", ko: "라군"),
+            Style::Glass => crate::t!("Стекло", "Glass", ja: "ガラス", pt: "Vidro", zh: "玻璃", es: "Cristal", tw: "玻璃", uk: "Скло", fr: "Verre", de: "Glas", tr: "Cam", ko: "유리"),
         }
     }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
@@ -130,7 +136,7 @@ impl Style {
     pub fn beta(self) -> bool {
         matches!(self, Style::Win98 | Style::Mac)
     }
-    /// Frosted glass: the bar and its panels blur what is behind them (DWM acrylic), drawn on black that DWM keys out.
+    /// Oxid's liquid glass, not the Glass style (`frosted()`): the bar and its panels blur what is behind them (DWM acrylic), drawn on black that DWM keys out.
     pub fn glass(self) -> bool {
         self == Style::Mac
     }
@@ -147,7 +153,7 @@ impl Style {
     }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::Sakura) || (self == Style::Mac && mac_light())
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::Sakura) || (self == Style::Mac && mac_light()) || (self == Style::Glass && variant().light)
     }
 }
 
@@ -183,6 +189,11 @@ fn reload_manual_style() {
 /// The style this program shows: the shared one, unless it has its own (`set_own_style`).
 pub fn style() -> Style {
     own::active().unwrap_or_else(bar_style)
+}
+
+/// This program shows the Glass style: round controls, own title row, the desktop blurred behind (`crate::glass`).
+pub fn frosted() -> bool {
+    style() == Style::Glass
 }
 
 /// The shared style, which the bar shows. The file is read again within a second of a change, so a program that missed the broadcast still follows.

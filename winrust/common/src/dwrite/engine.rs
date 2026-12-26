@@ -102,6 +102,12 @@ impl Engine {
         })
     }
 
+    /// Grey edges on glass: ClearType's colours would show on what lies behind.
+    pub(super) unsafe fn edges(&self) {
+        let mode = if crate::style::frosted() { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE } else { D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE };
+        unsafe { self.rt_opaque.SetTextAntialiasMode(mode) };
+    }
+
     pub(super) unsafe fn format(&mut self, key: FormatKey) -> Option<&IDWriteTextFormat> {
         if self.formats.contains_key(&key) {
             return self.formats.get(&key);

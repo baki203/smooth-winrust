@@ -1,9 +1,8 @@
 //! Volume, outputs, per-app volume, and the live levels behind the music animation.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
-use crate::util::{process_path, take};
+use crate::util::{process_path, take, Worker};
 use crate::Post;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
@@ -66,16 +65,16 @@ unsafe trait IPolicyConfig: IUnknown {
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 #[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
-struct Listener(Sender<Cmd>);
+struct Listener(Worker<Cmd>);
 impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.0.send(Cmd::Refresh);
         Ok(())
     }
 }
 impl IMMNotificationClient_Impl for Listener_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.0.send(Cmd::Refresh);
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
@@ -85,7 +84,7 @@ impl IMMNotificationClient_Impl for Listener_Impl {
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.0.send(Cmd::Refresh);
         Ok(())
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
@@ -147,37 +146,58 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
-/// Runs until the sender is dropped.
-pub fn start(post: Post<Sound>) -> Sender<Cmd> {
-    let (tx, rx) = channel();
-    let own = tx.clone();
-    crate::util::thread("sound", move || unsafe {
-        let Ok(e) = enumerator() else { return };
-        let on_volume: IAudioEndpointVolumeCallback = Listener(own.clone()).into();
-        let on_device: IMMNotificationClient = Listener(own.clone()).into();
-        let _ = e.RegisterEndpointNotificationCallback(&on_device);
-        let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
-        let mut last = Sound::default();
-        let mut watch = false;
-        let mut next = Cmd::Refresh;
-        // Taken from the queue, but not yet its turn.
-        let mut kept = None;
-        loop {
-            let current = e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
+/// Several at once, for example from a slider that is dragged: only the latest value matters. Nothing to do means to look.
+fn needed(all: Vec<Cmd>) -> Vec<Cmd> {
+    let mut out: Vec<Cmd> = vec![];
+    for c in all {
+        match (out.last_mut(), &c) {
+            (Some(_), Cmd::Refresh) => {}
+            (Some(Cmd::Step(a)), Cmd::Step(b)) => *a += b,
+            (Some(l @ Cmd::Refresh), _) | (Some(l @ Cmd::Volume(_)), Cmd::Volume(_)) => *l = c,
+            (Some(Cmd::Session(a, old)), Cmd::Session(b, new)) if a == b => *old = *new,
+            _ => out.push(c),
+        }
+    }
+    if out.is_empty() {
+        out.push(Cmd::Refresh);
+    }
+    out
+}
+
+struct Mixer {
+    e: IMMDeviceEnumerator,
+    on_volume: IAudioEndpointVolumeCallback,
+    open: Option<(IMMDevice, IAudioEndpointVolume, String)>,
+    last: Sound,
+    watch: bool,
+    post: Post<Sound>,
+}
+// SAFETY: made and used by threads that are all in the one apartment for many threads.
+unsafe impl Send for Mixer {}
+impl Mixer {
+    fn new(me: &Worker<Cmd>, post: Post<Sound>) -> Option<Mixer> {
+        let e = enumerator().ok()?;
+        let on_device: IMMNotificationClient = Listener(me.clone()).into();
+        let _ = unsafe { e.RegisterEndpointNotificationCallback(&on_device) };
+        Some(Mixer { e, on_volume: Listener(me.clone()).into(), open: None, last: Sound::default(), watch: false, post })
+    }
+    fn turn(&mut self, next: &Cmd) {
+        unsafe {
+            let current = self.e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
             let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
-            if open.as_ref().map_or("", |o| o.2.as_str()) != id {
-                if let Some(o) = open.take() {
-                    let _ = o.1.UnregisterControlChangeNotify(&on_volume);
+            if self.open.as_ref().map_or("", |o| o.2.as_str()) != id {
+                if let Some(o) = self.open.take() {
+                    let _ = o.1.UnregisterControlChangeNotify(&self.on_volume);
                 }
                 if let Some(d) = current {
                     if let Ok(v) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                        let _ = v.RegisterControlChangeNotify(&on_volume);
-                        open = Some((d, v, id.clone()));
+                        let _ = v.RegisterControlChangeNotify(&self.on_volume);
+                        self.open = Some((d, v, id.clone()));
                     }
                 }
             }
-            if let Some((d, v, _)) = &open {
-                match &next {
+            if let Some((d, v, _)) = &self.open {
+                match next {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
                         let _ = v.SetMute(*x <= 0.001, std::ptr::null());
@@ -206,7 +226,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     _ => {}
                 }
             }
-            match &next {
+            match next {
                 Cmd::Device(id) => {
                     if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                         let id = HSTRING::from(id);
@@ -215,46 +235,37 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                 }
-                Cmd::Watch(w) => watch = *w,
+                Cmd::Watch(w) => self.watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
-            if let Some((d, v, _)) = &open {
+            let mut now = Sound { device: id, devices: devices(&self.e).unwrap_or_default(), ..Default::default() };
+            if let Some((d, v, _)) = &self.open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                if watch {
+                if self.watch {
                     now.sessions = sessions(d);
                 }
             }
-            if now != last {
-                last = now.clone();
-                post(now);
-            }
-            next = match kept.take() {
-                Some(c) => c,
-                None => match if watch { rx.recv_timeout(Duration::from_millis(900)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
-                    Ok(c) => c,
-                    Err(RecvTimeoutError::Timeout) => Cmd::Refresh,
-                    Err(_) => break,
-                },
-            };
-            // A dragged slider sends many values; only the latest matters.
-            while let Ok(c) = rx.try_recv() {
-                match (&next, &c) {
-                    (_, Cmd::Refresh) => {}
-                    (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
-                    (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
-                    (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
-                    _ => {
-                        kept = Some(c);
-                        break;
-                    }
-                }
+            if now != self.last {
+                self.last = now.clone();
+                (self.post)(now);
             }
         }
-        let _ = e.UnregisterEndpointNotificationCallback(&on_device);
+    }
+}
+
+pub fn start(post: Post<Sound>) -> Worker<Cmd> {
+    let mut mixer = None;
+    let w = Worker::staying("sound", move |me, all| {
+        if mixer.is_none() {
+            mixer = Mixer::new(me, post.clone());
+        }
+        let m = mixer.as_mut()?;
+        needed(all).iter().for_each(|c| m.turn(c));
+        m.watch.then_some(Duration::from_millis(900))
     });
-    tx
+    w.send(Cmd::Refresh);
+    w
 }
 pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
@@ -375,6 +386,12 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_dragged_slider_counts_once() {
+        let all = vec![Cmd::Refresh, Cmd::Volume(0.1), Cmd::Refresh, Cmd::Volume(0.2), Cmd::Step(1), Cmd::Step(2), Cmd::Session("a".into(), 0.1), Cmd::Session("a".into(), 0.3), Cmd::Session("b".into(), 0.4), Cmd::ToggleMute, Cmd::ToggleMute];
+        assert_eq!(format!("{:?}", needed(all)), r#"[Volume(0.2), Step(3), Session("a", 0.3), Session("b", 0.4), ToggleMute, ToggleMute]"#);
+        assert_eq!(format!("{:?}", needed(vec![])), "[Refresh]");
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

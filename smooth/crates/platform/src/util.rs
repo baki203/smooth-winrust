@@ -1,7 +1,7 @@
 //! Small helpers shared by the other modules.
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, Once};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -255,9 +255,15 @@ pub fn earn_foreground() {
 }
 
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    // Objects of COM that tell of changes outlive the thread that made them only while somebody is in there.
+    static STAY: Once = Once::new();
+    STAY.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();
+        CoUninitialize();
     });
     if let Err(e) = r {
         eprintln!("cannot start a thread: {e}");
@@ -270,32 +276,49 @@ struct Queue<T> {
     name: &'static str,
     /// What there is to do, and whether somebody is at it.
     todo: Mutex<(Vec<T>, bool)>,
-    work: Mutex<Box<dyn FnMut(Vec<T>) + Send>>,
+    more: Condvar,
+    work: Mutex<Work<T>>,
+}
+type Work<T> = Box<dyn FnMut(&Worker<T>, Vec<T>) -> Option<Duration> + Send>;
+/// How long the thread waits for more. A slider that is dragged always has more.
+const LINGER: Duration = Duration::from_millis(300);
+impl<T> Clone for Worker<T> {
+    fn clone(&self) -> Self {
+        Worker(self.0.clone())
+    }
 }
 impl<T: Send + 'static> Worker<T> {
     /// `work` gets all that has come up since the last time, in order.
-    pub fn new(name: &'static str, work: impl FnMut(Vec<T>) + Send + 'static) -> Worker<T> {
-        Worker(Arc::new(Queue { name, todo: Mutex::new((vec![], false)), work: Mutex::new(Box::new(work)) }))
+    pub fn new(name: &'static str, mut work: impl FnMut(Vec<T>) + Send + 'static) -> Worker<T> {
+        Self::staying(name, move |_, all| {
+            work(all);
+            None
+        })
+    }
+    /// `work` can ask to be called again after a while, even with nothing. It also gets the worker, for whoever sends it more.
+    pub fn staying(name: &'static str, work: impl FnMut(&Worker<T>, Vec<T>) -> Option<Duration> + Send + 'static) -> Worker<T> {
+        Worker(Arc::new(Queue { name, todo: Mutex::new((vec![], false)), more: Condvar::new(), work: Mutex::new(Box::new(work)) }))
     }
     pub fn send(&self, t: T) {
         let mut todo = self.0.todo.lock().unwrap();
         todo.0.push(t);
         if std::mem::replace(&mut todo.1, true) {
-            return;
+            return self.0.more.notify_one();
         }
-        let me = self.0.clone();
-        thread(me.name, move || {
-            let mut work = me.work.lock().unwrap();
+        let me = self.clone();
+        thread(self.0.name, move || {
+            let mut work = me.0.work.lock().unwrap();
+            let mut stay = None;
             loop {
-                let all = {
-                    let mut todo = me.todo.lock().unwrap();
-                    todo.1 = !todo.0.is_empty();
-                    std::mem::take(&mut todo.0)
-                };
-                if all.is_empty() {
+                let todo = me.0.todo.lock().unwrap();
+                let (mut todo, _) = me.0.more.wait_timeout_while(todo, stay.unwrap_or(LINGER), |t| t.0.is_empty()).unwrap();
+                if todo.0.is_empty() && stay.is_none() {
+                    todo.1 = false;
                     return;
                 }
-                work(all);
+                let all = std::mem::take(&mut todo.0);
+                drop(todo);
+                stay = work(&me, all);
             }
         });
     }
@@ -411,13 +434,32 @@ mod tests {
             w.send(n);
             if n % 100 == 0 {
                 // It has gone home by now, and has to be called again.
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::thread::sleep(super::LINGER + std::time::Duration::from_millis(100));
             }
         }
         let next = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert!((0..500).all(|n| next() == n));
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(super::LINGER + std::time::Duration::from_millis(100));
         assert!(!w.0.todo.lock().unwrap().1, "nobody waits for work");
+    }
+    #[test]
+    fn a_worker_stays_while_it_wants_to() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ms = std::time::Duration::from_millis;
+        let mut turns = 0;
+        let w = super::Worker::staying("test", move |me, all: Vec<u32>| {
+            turns += 1;
+            if turns == 1 {
+                me.send(7);
+            }
+            tx.send(all).unwrap();
+            (turns < 4).then_some(ms(20))
+        });
+        w.send(1);
+        let got: Vec<Vec<u32>> = (0..4).map(|_| rx.recv_timeout(ms(5000)).unwrap()).collect();
+        assert_eq!(got, [vec![1], vec![7], vec![], vec![]]);
+        std::thread::sleep(super::LINGER + ms(100));
+        assert!(!w.0.todo.lock().unwrap().1);
     }
     #[test]
     fn sums() {

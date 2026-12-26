@@ -5,69 +5,80 @@ use super::*;
 /// Asks for the paint that found the state in use.
 pub const REPAINT_TIMER: usize = 78;
 
+/// Шапка, боковая панель и кнопки всех стилей, кроме «Стекла».
+fn base(app: &App, g: &G, ui: &Ui, w: i32, h: i32) -> Lay {
+    let px = |v: f64| g.px(v);
+    let nav_w = px(if ui.nav_open { NAV_W_OPEN } else { NAV_W });
+    let nav = R::new(0, 0, nav_w, h);
+    let nav_toggle = R::new(0, px(6.0), px(NAV_W), px(6.0 + 44.0));
+    let nav_items: Vec<R> = (0..NAV.len()).map(|i| R::new(0, px(56.0 + i as f64 * 44.0), nav_w, px(56.0 + i as f64 * 44.0 + 44.0))).collect();
+    let band = R::new(nav_w, 0, w, px(BAND_H));
+    let title = R::new(band.l + px(20.0), 0, band.l + px(320.0), band.b);
+    // кнопки справа налево
+    let mut buttons = vec![];
+    let mut right = band.r - px(12.0);
+    for (btn, label, glyph) in app.shown_buttons(ui).into_iter().rev() {
+        let bw = if label.is_empty() { px(36.0) } else { g.text_w(label, Font::Ui) + px(48.0) };
+        let r = R::new(right - bw, px(10.0), right, px(10.0 + 32.0));
+        buttons.push((r, btn, label, glyph));
+        right -= bw + px(4.0);
+    }
+    buttons.reverse();
+    let btn_left = buttons.first().map_or(band.r, |b| b.0.l);
+    let sw = px(440.0).min((btn_left - title.l - px(220.0)).max(px(160.0)));
+    let sx = (band.l + btn_left) / 2 - sw / 2 + px(60.0);
+    let search = R::new(sx.max(title.l + px(190.0)), px(10.0), (sx.max(title.l + px(190.0))) + sw, px(10.0 + 32.0));
+    let body = R::new(nav_w, band.b, w, h);
+    Lay {
+        client: R::new(0, 0, w, h),
+        nav,
+        nav_toggle,
+        nav_items,
+        band,
+        title,
+        search,
+        buttons,
+        body,
+        header: R::new(0, 0, 0, 0),
+        rows_area: R::new(0, 0, 0, 0),
+        col_x: vec![],
+        vbar: R::new(0, 0, 0, 0),
+        perf_list: R::new(0, 0, 0, 0),
+        perf_items: vec![],
+        perf_main: R::new(0, 0, 0, 0),
+        perf_content_h: 0.0,
+        perf_last_bottom: 0,
+        setting_cards: vec![],
+        run_panel: R::new(0, 0, 0, 0),
+        run_label: R::new(0, 0, 0, 0),
+        run_input: R::new(0, 0, 0, 0),
+        run_ok: R::new(0, 0, 0, 0),
+        run_cancel: R::new(0, 0, 0, 0),
+        run_browse: R::new(0, 0, 0, 0),
+    }
+}
+
 impl App {
+    /// Кнопки открытой страницы.
+    pub(super) fn shown_buttons(&self, ui: &Ui) -> Vec<(Btn, &'static str, char)> {
+        // like Windows' own: with Explorer selected on "Processes" the button restarts it instead of taking the desktop away
+        let restart = ui.page == Page::Processes && ui.sel.as_ref().and_then(|k| ui.rows.iter().find(|r| &r.key == k)).is_some_and(crate::restart::offered);
+        page_buttons(ui.page).into_iter().map(|b| if restart && b.0 == Btn::EndTask { (Btn::Restart, crate::restart::label(), '\u{E72C}') } else { b }).collect()
+    }
+
     // ================= раскладка =================
     pub fn compute_layout(&self, g: &G, ui: &Ui, d: &Data, w: i32, h: i32) -> Lay {
         let s = g.s;
         let px = |v: f64| (v * s).round() as i32;
-        let nav_w = px(if ui.nav_open { NAV_W_OPEN } else { NAV_W });
-        let nav = R::new(0, 0, nav_w, h);
-        let nav_toggle = R::new(0, px(6.0), px(NAV_W), px(6.0 + 44.0));
-        let nav_items: Vec<R> = (0..NAV.len()).map(|i| R::new(0, px(56.0 + i as f64 * 44.0), nav_w, px(56.0 + i as f64 * 44.0 + 44.0))).collect();
-        let band = R::new(nav_w, 0, w, px(BAND_H));
-        let title = R::new(band.l + px(20.0), 0, band.l + px(320.0), band.b);
-        // кнопки справа налево
-        let mut buttons = vec![];
-        let mut right = band.r - px(12.0);
-        // like Windows' own: with Explorer selected on "Processes" the button restarts it instead of taking the desktop away
-        let restart = ui.page == Page::Processes && ui.sel.as_ref().and_then(|k| ui.rows.iter().find(|r| &r.key == k)).is_some_and(crate::restart::offered);
-        for (btn, label, glyph) in page_buttons(ui.page).into_iter().rev() {
-            let (btn, label, glyph) = if restart && btn == Btn::EndTask { (Btn::Restart, crate::restart::label(), '\u{E72C}') } else { (btn, label, glyph) };
-            let bw = if label.is_empty() { px(36.0) } else { g.text_w(label, Font::Ui) + px(48.0) };
-            let r = R::new(right - bw, px(10.0), right, px(10.0 + 32.0));
-            buttons.push((r, btn, label, glyph));
-            right -= bw + px(4.0);
-        }
-        buttons.reverse();
-        let btn_left = buttons.first().map_or(band.r, |b| b.0.l);
-        let sw = px(440.0).min((btn_left - title.l - px(220.0)).max(px(160.0)));
-        let sx = (band.l + btn_left) / 2 - sw / 2 + px(60.0);
-        let search = R::new(sx.max(title.l + px(190.0)), px(10.0), (sx.max(title.l + px(190.0))) + sw, px(10.0 + 32.0));
-        let body = R::new(nav_w, band.b, w, h);
-        let mut lay = Lay {
-            client: R::new(0, 0, w, h),
-            nav,
-            nav_toggle,
-            nav_items,
-            band,
-            title,
-            search,
-            buttons,
-            body,
-            header: R::new(0, 0, 0, 0),
-            rows_area: R::new(0, 0, 0, 0),
-            col_x: vec![],
-            vbar: R::new(0, 0, 0, 0),
-            perf_list: R::new(0, 0, 0, 0),
-            perf_items: vec![],
-            perf_main: R::new(0, 0, 0, 0),
-            perf_content_h: 0.0,
-            perf_last_bottom: 0,
-            setting_cards: vec![],
-            run_panel: R::new(0, 0, 0, 0),
-            run_label: R::new(0, 0, 0, 0),
-            run_input: R::new(0, 0, 0, 0),
-            run_ok: R::new(0, 0, 0, 0),
-            run_cancel: R::new(0, 0, 0, 0),
-            run_browse: R::new(0, 0, 0, 0),
-        };
+        let mut lay = if glass() { self.glass_base(g, ui, w, h) } else { base(self, g, ui, w, h) };
+        let body = lay.body;
         if ui.has_table() {
             let cols = columns(ui.page);
-            let hh = px(if ui.page == Page::Processes { 56.0 } else { 36.0 });
+            let hh = px(if glass() { super::glass_layout::HEADER } else if ui.page == Page::Processes { 56.0 } else { 36.0 });
             lay.header = R::new(body.l, body.t, body.r, body.t + hh);
             lay.rows_area = R::new(body.l, body.t + hh, body.r, body.b);
             let fixed: f64 = (0..cols.len()).map(|i| col_width(&d.cfg, ui.page, i, cols[i].w)).sum();
-            let rest = (body.w() as f64 - fixed * s).max(px(140.0) as f64);
+            let rest = ((body.w() - px(if glass() { 8.0 } else { 0.0 })) as f64 - fixed * s).max(px(140.0) as f64);
             let mut x = body.l;
             lay.col_x.push(x);
             for (i, c) in cols.iter().enumerate() {
@@ -75,6 +86,7 @@ impl App {
                 x += if c.w == 0.0 { rest as i32 } else { px(w) };
                 lay.col_x.push(x);
             }
+            if glass() { lay.rows_area.r = w - px(4.0); } // the bar stands in the margin
             lay.vbar = lay.rows_area;
         }
         match ui.page {
@@ -89,8 +101,8 @@ impl App {
                     let n = perf_kinds(d).len().max(1) as i32;
                     let item_h = px(76.0).min((body.h() - px(16.0)) / n); // при множестве устройств пункты сжимаются
                     lay.perf_items = (0..n).map(|i| R::new(lay.perf_list.l + px(6.0), body.t + px(8.0) + i * item_h, lay.perf_list.r - px(6.0), body.t + px(8.0) + (i + 1) * item_h)).collect();
-                    lay.perf_main = R::new(lay.perf_list.r + px(24.0), body.t + px(16.0), body.r - px(24.0), body.b - px(12.0));
-                    lay.vbar = R::new(lay.perf_list.r + px(1.0), lay.perf_main.t, body.r, lay.perf_main.b);
+                    lay.perf_main = if glass() { R::new(lay.perf_list.r + px(24.0), body.t, body.r - px(8.0), body.b) } else { R::new(lay.perf_list.r + px(24.0), body.t + px(16.0), body.r - px(24.0), body.b - px(12.0)) };
+                    lay.vbar = R::new(lay.perf_list.r + px(1.0), lay.perf_main.t, if glass() { w - px(4.0) } else { body.r }, lay.perf_main.b);
                     let pl = perf_layout(lay.perf_main, s, perf_metrics(d, ui.perf_sel));
                     lay.perf_content_h = pl.content_h as f64;
                     lay.perf_last_bottom = pl.last_bottom;
@@ -106,15 +118,15 @@ impl App {
         // окно «Запустить новую задачу» — по центру рабочей области
         if ui.run {
             let w = px(560.0).min(body.w() - px(40.0));
-            let h = px(196.0);
+            let h = px(if glass() { 212.0 } else { 196.0 });
             let x = body.l + (body.w() - w) / 2;
             let y = body.t + ((body.h() - h) / 2 - px(56.0)).max(px(16.0));
             lay.run_panel = R::new(x, y, x + w, y + h);
             lay.run_label = R::new(x + px(24.0), y + px(56.0), x + px(24.0) + px(58.0), y + px(56.0) + px(30.0));
-            lay.run_input = R::new(x + px(24.0) + px(66.0), y + px(56.0), x + w - px(24.0), y + px(56.0) + px(30.0));
+            lay.run_input = R::new(x + px(24.0) + px(66.0), y + px(56.0), x + w - px(24.0), y + px(56.0) + px(if glass() { 40.0 } else { 30.0 }));
             // кнопки справа налево: «Обзор…», «Отмена», «ОК» (как в «Выполнить»)
             let bw = px(96.0);
-            let (bt, bb) = (y + h - px(26.0) - px(30.0), y + h - px(26.0));
+            let (bt, bb) = if glass() { (y + h - px(64.0), y + h - px(24.0)) } else { (y + h - px(26.0) - px(30.0), y + h - px(26.0)) };
             lay.run_browse = R::new(x + w - px(24.0) - bw, bt, x + w - px(24.0), bb);
             lay.run_cancel = R::new(lay.run_browse.l - px(12.0) - bw, bt, lay.run_browse.l - px(12.0), bb);
             lay.run_ok = R::new(lay.run_cancel.l - px(12.0) - bw, bt, lay.run_cancel.l - px(12.0), bb);
@@ -137,7 +149,7 @@ impl App {
                 let w = (lay.body.w() - g.px(48.0)).min(g.px(900.0));
                 d.hints().iter().map(|h| (g.wrap_h(h, Font::Ui, w - g.px(32.0)) + g.px(34.0)) as f64).sum::<f64>() + g.px(32.0) as f64
             }
-            _ => ui.rows.len() as f64 * g.px(ROW_H) as f64,
+            _ => ui.rows.len() as f64 * g.px(row_h()) as f64,
         }
     }
 
@@ -152,36 +164,19 @@ impl App {
             return;
         };
         unsafe {
-            let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let (w, h) = (rc.right, rc.bottom);
             if w > 0 && h > 0 {
-                let mem = winapi::um::wingdi::CreateCompatibleDC(hdc);
-                let bmp = winapi::um::wingdi::CreateCompatibleBitmap(hdc, w, h);
-                let old = winapi::um::wingdi::SelectObject(mem, bmp as *mut _);
-                let g = G { dc: mem, s: self.scale, th: ui.th, fonts: &self.fonts };
+                let dc = GetDC(hwnd);
+                let g = G { dc, s: self.scale, th: ui.th, fonts: &self.fonts };
                 let lay = self.compute_layout(&g, &ui, &d, w, h);
                 // прокрутка не должна выходить за содержимое
                 let area_h = self.scroll_area_h(&ui, &lay);
                 let max_scroll = (self.content_height(&g, &ui, &lay, &d) - area_h).max(0.0);
+                ReleaseDC(hwnd, dc);
                 ui.scroll = ui.scroll.clamp(0.0, max_scroll);
-                g.fill(lay.client, ui.th.bg);
-                match ui.page {
-                    Page::Performance => self.draw_performance(&g, &ui, &d, &lay),
-                    Page::Insights => self.draw_insights(&g, &ui, &d, &lay),
-                    Page::Settings => self.draw_settings(&g, &ui, &d, &lay),
-                    _ => self.draw_table(&g, &ui, &d, &lay),
-                }
-                self.draw_band(&g, &ui, &d, &lay);
-                self.draw_nav(&g, &ui, &lay);
-                self.draw_overlay(&g, &ui, lay.client);
-                self.draw_run_dialog(&g, &ui, &lay);
-                winapi::um::wingdi::BitBlt(hdc, 0, 0, w, h, mem, 0, 0, winapi::um::wingdi::SRCCOPY);
-                winapi::um::wingdi::SelectObject(mem, old);
-                winapi::um::wingdi::DeleteObject(bmp as *mut _);
-                winapi::um::wingdi::DeleteDC(mem);
+                winrust_common::glass::child::paint_parts(hwnd as _, |dc| self.picture(dc as _, &ui, &d, &lay));
                 if let Some(path) = layout_log_path() {
                     // только для автотестов: где лежат кнопки, шапка и первая строка (физические пиксели клиентской области)
                     let mut t = format!("scale={}\nrow0={:?}\nheader={:?}\n", self.scale, (lay.rows_area.l, lay.rows_area.t, lay.rows_area.r, lay.rows_area.b), (lay.header.l, lay.header.t, lay.header.r, lay.header.b));
@@ -204,12 +199,66 @@ impl App {
                     let _ = std::fs::write(path, t);
                 }
                 ui.lay = Some(lay);
+            } else {
+                ValidateRect(hwnd, null());
             }
-            EndPaint(hwnd, &ps);
         }
         drop(ui);
         self.place_search();
         self.place_run_input();
+    }
+
+    /// The window's picture; what lies outside of the clip of `dc` is left out.
+    fn picture(&self, dc: winapi::shared::windef::HDC, ui: &Ui, d: &Data, lay: &Lay) {
+        let g = G { dc, s: self.scale, th: ui.th, fonts: &self.fonts };
+        g.fill(lay.client, ui.th.bg);
+        match ui.page {
+            Page::Performance => self.draw_performance(&g, ui, d, lay),
+            Page::Insights => self.draw_insights(&g, ui, d, lay),
+            Page::Settings => self.draw_settings(&g, ui, d, lay),
+            _ => self.draw_table(&g, ui, d, lay),
+        }
+        // above the page and, on glass, below it
+        if g.sees(R { b: lay.body.t, ..lay.client }) || g.sees(R { t: lay.body.b, ..lay.client }) { self.draw_band(&g, ui, d, lay); }
+        self.draw_nav(&g, ui, lay);
+        self.draw_overlay(&g, ui, lay.client);
+        self.draw_run_dialog(&g, ui, lay);
+    }
+
+    /// Scrolls by `by` pixels; the rows glide there and only those that come into view are painted.
+    pub(super) fn scroll_by(&self, by: f64) {
+        let Some(hwnd) = self.win.handle.hwnd() else { return };
+        let place = {
+            let mut ui = self.ui.borrow_mut();
+            ui.tip = None;
+            let table = ui.has_table();
+            ui.lay.clone().filter(|_| !ui.run && (table || ui.page == Page::Performance)).map(|l| {
+                let right = l.vbar.r - (14.0 * self.scale) as i32;
+                if table { (R::new(l.body.l, l.rows_area.t, right, l.rows_area.b), ui.rows.len() as f64 * (row_h() * self.scale).round()) }
+                else { (R::new(l.perf_list.r + 1, l.perf_main.t, right, l.perf_main.b), l.perf_content_h) }
+            })
+        };
+        let Some((a, content)) = place else {
+            self.ui.borrow_mut().scroll += by;
+            return self.invalidate();
+        };
+        let area = windows_sys::Win32::Foundation::RECT { left: a.l, top: a.t, right: a.r, bottom: a.b };
+        let change = || {
+            let mut ui = self.ui.borrow_mut();
+            let before = ui.scroll.round();
+            ui.scroll = (ui.scroll + by).clamp(0.0, (content - a.h() as f64).max(0.0)).round();
+            (before - ui.scroll) as i32
+        };
+        unsafe {
+            winrust_common::roll::glide(hwnd as _, area, change, |dc, part| {
+                let (Ok(d), Ok(ui)) = (self.data.try_borrow(), self.ui.try_borrow()) else { return };
+                if let Some(lay) = &ui.lay { winrust_common::glass::child::part(hwnd as _, dc, part, |dc| self.picture(dc as _, &ui, &d, lay)); }
+            });
+            let mut beside = std::mem::zeroed();
+            GetClientRect(hwnd, &mut beside);
+            (beside.left, beside.top, beside.bottom) = (a.r, a.t, a.b);
+            InvalidateRect(hwnd, &beside, 0);
+        }
     }
 
     /// Ставит поле поиска в шапку (оно настоящее, а рамка вокруг нарисована).
@@ -222,8 +271,14 @@ impl App {
         if self.search_rect.get() != r || self.search.visible() != show {
             self.search_rect.set(r);
             let lg = |v: i32| (v as f64 / s).round() as i32;
-            self.search.set_position(lg(r.l) + 10, lg(r.t) + 7);
-            self.search.set_size((lg(r.w()) - 44).max(40) as u32, 20);
+            if glass() {
+                self.search.set_position(lg(r.l) + 44, lg(r.t) + 10);
+                self.search.set_size((lg(r.w()) - 60).max(24) as u32, 21);
+            } else {
+                self.search.set_position(lg(r.l) + 10, lg(r.t) + 7);
+                self.search.set_size((lg(r.w()) - 44).max(40) as u32, 20);
+            }
+            super::lifecycle::hide_border(&self.search);
             self.search.set_visible(show);
         }
     }

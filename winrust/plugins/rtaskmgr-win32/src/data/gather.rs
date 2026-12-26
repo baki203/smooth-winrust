@@ -3,7 +3,7 @@
 use super::{Data, slow::{Slow, SlowSample}, warm};
 use crate::perf;
 use std::{sync::{Arc, Mutex, MutexGuard}, time::Instant};
-use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{CpuRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Опрашиваемые источники. Замок занят, пока идёт опрос.
 pub struct Sources {
@@ -29,7 +29,10 @@ pub fn gather(src: &Mutex<Sources>) -> Gathered {
     let s = &mut *lock(src);
     let dt = s.prev.elapsed().as_secs_f64().clamp(0.3, 5.0);
     s.prev = Instant::now();
-    s.sys.refresh_cpu_usage();
+    // the load comes from the kernel's own times (`Data::apply`); the counters behind sysinfo's are only the way out, the
+    // first look at them takes 0.7 s
+    static KERNEL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::sys::cpu_times_each(&mut vec![]));
+    if *KERNEL { s.sys.refresh_cpu_list(CpuRefreshKind::nothing()) } else { s.sys.refresh_cpu_usage() }
     s.sys.refresh_memory();
     let kind = ProcessRefreshKind::nothing()
         .with_cpu()

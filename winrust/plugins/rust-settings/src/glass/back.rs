@@ -119,6 +119,7 @@ unsafe fn draw_back(like: HDC, key: Key, t: &Theme) -> Option<Back> {
             std::ptr::copy_nonoverlapping(px.as_ptr(), bits, px.len());
         } else {
             shape(dc, all, t.bg, 0);
+            if style::frosted() { return Some(back); } // the glass itself
             let saved = SaveDC(dc);
             IntersectClipRect(dc, p(SIDE), 0, cw, ch);
             style::backdrop(dc, RECT { left: p(SIDE), ..all }, dpi as f32 / 96.0); // the names in the sidebar stay on a plain colour

@@ -33,7 +33,7 @@ pub(super) fn title() -> &'static str { t!("Корзина", "Recycle Bin", ja: 
 
 pub(super) fn fonts() -> [HFONT; 4] {
     if FONTS.get()[0] == 0 {
-        FONTS.set([crate::ui::font(22, 600, crate::ui::ui_face()), crate::ui::font(14, 500, crate::ui::ui_face()), crate::ui::font(13, 400, crate::ui::ui_face()), crate::ui::font(14, 400, winrust_common::style::icon_face())]);
+        FONTS.set([crate::ui::font(22, 600, crate::ui::ui_face()), crate::ui::font(if crate::ui::frosted() { 15 } else { 14 }, 500, crate::ui::ui_face()), crate::ui::font(crate::ui::body_px(), 400, crate::ui::ui_face()), crate::ui::font(14, 400, winrust_common::style::icon_face())]);
     }
     FONTS.get().map(|f| f as HFONT)
 }
@@ -82,10 +82,9 @@ pub(super) unsafe fn buttons(h: HWND) -> Vec<(usize, RECT)> {
 
 /// The search pill, top right.
 pub(super) unsafe fn search_rect(h: HWND) -> RECT {
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut cr);
+    let cr = winrust_common::glass::frame::content(h);
     let right = cr.right - crate::ui::sc(20);
-    rc((right - crate::ui::sc(360)).max(crate::ui::sc(300)), crate::ui::sc(28), right, crate::ui::sc(64))
+    rc((right - crate::ui::sc(360)).max(crate::ui::sc(300)), crate::ui::pick(28, 24), right, crate::ui::sc(64))
 }
 
 /// "Scanning the Recycle Bin…" while the folders are listed, then "Loading 12,400 / 27,259 (45%)".
@@ -111,11 +110,8 @@ pub(super) fn summary() -> String {
     })
 }
 
-pub(super) unsafe fn paint(h: HWND) {
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let wdc = BeginPaint(h, &mut ps);
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut cr);
+pub(super) unsafe fn paint(h: HWND, wdc: HDC) {
+    let cr = winrust_common::glass::frame::content(h);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp as _);
     let pal = crate::ui::pal();
@@ -163,6 +159,7 @@ pub(super) unsafe fn paint(h: HWND) {
         let (en, hot) = (enabled(id), HOT.get() == id);
         let (bg, fg) = match id {
             _ if !en => (mix(pal.bg, pal.text, 0.04), crate::ui::off()),
+            RESTORE if crate::ui::frosted() => { let (fill, ink) = winrust_common::style::main_button(); (if hot { mix(fill, ink, 0.08) } else { fill }, ink) }
             RESTORE => (if hot { mix(pal.accent, 0xFF_FFFF, 0.12) } else { pal.accent }, 0xFF_FFFF),
             _ => (mix(pal.bg, pal.text, if hot { 0.13 } else { 0.08 }), pal.text),
         };
@@ -177,13 +174,13 @@ pub(super) unsafe fn paint(h: HWND) {
     SelectObject(dc, old);
     DeleteObject(bmp as _);
     DeleteDC(dc);
-    EndPaint(h, &ps);
 }
 
 /// The rows, painted like the file manager's: accent pill for the selection, a soft one under the pointer.
 pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
+    if winrust_common::glass::child::only_asks(list, cd.nmcd.hdc) { return CDRF_DODEFAULT as isize; }
     let dc = cd.nmcd.hdc;
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
@@ -241,13 +238,14 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             let focus = GetFocus() == list;
             let pill = rc(crate::ui::sc(6), r.top + crate::ui::sc(2), cr.right - crate::ui::sc(6), r.bottom - crate::ui::sc(2));
             let bg = match (sel, focus) {
+                _ if crate::ui::frosted() => if sel { pal.active } else if hot { pal.hover } else { pal.bg },
                 (true, true) => mix(crate::ui::listbg(), pal.accent, if hot { 0.26 } else { 0.20 }),
                 (true, false) => mix(crate::ui::listbg(), pal.text, 0.10),
                 _ if hot => mix(crate::ui::listbg(), pal.text, 0.055),
                 _ => crate::ui::listbg(),
             };
             if bg != crate::ui::listbg() { crate::ui::fill(dc, pill, bg, crate::ui::sc(10)); }
-            if sel { crate::ui::fill(dc, rc(pill.left, pill.top + crate::ui::sc(8), pill.left + crate::ui::sc(3), pill.bottom - crate::ui::sc(8)), if focus { pal.accent } else { pal.dim }, crate::ui::sc(3)); }
+            if sel && !crate::ui::frosted() { crate::ui::fill(dc, rc(pill.left, pill.top + crate::ui::sc(8), pill.left + crate::ui::sc(3), pill.bottom - crate::ui::sc(8)), if focus { pal.accent } else { pal.dim }, crate::ui::sc(3)); }
             let cw: Vec<i32> = (0..4).map(|k| put(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
             let x: Vec<i32> = (0..4).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
             let himl = put(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);

@@ -2,6 +2,7 @@ use super::*;
 
 /// A soft colour per mod for its icon tile, picked from its name.
 fn tile(name: &str) -> Rgb {
+    if frosted() { return c_sel(); }
     const T: [Rgb; 6] = [(0xE8, 0x5D, 0x75), (0x4F, 0x8D, 0xF7), (0x2E, 0xB8, 0x8A), (0xF2, 0x9E, 0x38), (0x9B, 0x6B, 0xF2), (0x1F, 0xB2, 0xC9)];
     T[name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) as usize % T.len()]
 }
@@ -20,7 +21,7 @@ pub(super) unsafe fn paint(h: HWND) {
     let bmp = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
     let old = SelectObject(dc, bmp);
     draw(dc, rc.right, rc.bottom);
-    BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+    if frosted() { winrust_common::glass::show(dc0, &rc, dc) } else { BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY); }
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);
@@ -35,7 +36,8 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     let p = |v: i32| (v as f32 * scale).round() as i32;
     let rect = |(l, t, r, b): (i32, i32, i32, i32)| RECT { left: p(l), top: p(t), right: p(r), bottom: p(b) };
     let (bg, txt, dim, acc, line) = (c_bg(), c_text(), c_dim(), c_accent(), c_border());
-    let card_bg = mix(bg, line, 0.38);
+    let card_bg = if frosted() { c_menu_bg() } else { mix(bg, line, 0.38) };
+    let on_tile = if frosted() { txt } else { (255, 255, 255) };
     SetBkMode(dc, TRANSPARENT as i32);
     fill(dc, 0, 0, w, hgt, bg);
     let mut g: *mut GpGraphics = null_mut();
@@ -84,7 +86,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
                 let badge = (r.2 - 18 - 128, r.1 + 18, r.2 - 18, r.1 + 44);
                 rr(g, tl, 14, tile(&l.name));
                 rr(g, badge, 13, mix(card_bg, txt, 0.08));
-                text(dc, fonts[F_ICON], (255, 255, 255), rect(tl), if l.script { "\u{E943}" } else { "\u{EA86}" }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+                text(dc, fonts[F_ICON], on_tile, rect(tl), if l.script { "\u{E943}" } else { "\u{EA86}" }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 text(dc, fonts[F_SMALL], dim, rect(badge), t!("Локальный мод", "Local mod", ja: "ローカル MOD", pt: "Mod local", zh: "本地模组", es: "Mod local", de: "Lokaler Mod", fr: "Mod local", tr: "Yerel mod", tw: "本機模組", uk: "Локальний мод"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
                 text(dc, fonts[F_NAME], txt, rect((r.0 + 86, r.1 + 18, badge.0 - 10, r.1 + 44)), &l.name, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 text(dc, fonts[F_SMALL], dim, rect((r.0 + 86, r.1 + 46, r.2 - 18, r.1 + 68)), &l.file, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
@@ -116,7 +118,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
             (if bhot { mix(acc, txt, 0.18) } else { acc }, t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝", ko: "설치", uk: "Установити"), bg)
         };
         rr(g, b, 17, fill_c);
-        text(dc, fonts[F_ICON], (255, 255, 255), rect(tl), if script { "\u{E943}" } else { "\u{EA86}" }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        text(dc, fonts[F_ICON], on_tile, rect(tl), if script { "\u{E943}" } else { "\u{EA86}" }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         text(dc, fonts[F_SMALL], bc, rect(badge), bt, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         text(dc, fonts[F_BUTTON], lc, rect(b), label, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         text(dc, fonts[F_NAME], txt, rect((r.0 + 86, r.1 + 18, badge.0 - 10, r.1 + 44)), &e.name, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
@@ -162,7 +164,9 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     // title bar
     text(dc, fonts[F_GLYPH], acc, rect((SIDE - 14, 0, SIDE + 10, TITLE_H)), "\u{E719}", DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     text(dc, fonts[F_SMALL], dim, rect((SIDE + 16, 0, SW / 2, TITLE_H)), "WinRust", DT_SINGLELINE | DT_VCENTER);
-    if hover == Some(Hit::Close) {
+    if frosted() {
+        if let Some(l) = match hover { Some(Hit::Close) => Some(SW - 46), Some(Hit::Min) => Some(SW - 92), _ => None } { rr(g, (l + 3, 4, l + 43, 44), 20, c_sel()); }
+    } else if hover == Some(Hit::Close) {
         fill(dc, p(SW - 46), 0, p(SW), p(TITLE_H), (0xE8, 0x11, 0x23));
     } else if hover == Some(Hit::Min) {
         fill(dc, p(SW - 92), 0, p(SW - 46), p(TITLE_H), c_sel());
@@ -195,7 +199,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
 
 
     // footer
-    fill(dc, p(SIDE), p(SH - FOOT_H), p(SW - SIDE), p(SH - FOOT_H) + 1, line);
+    if !frosted() { fill(dc, p(SIDE), p(SH - FOOT_H), p(SW - SIDE), p(SH - FOOT_H) + 1, line); }
     for (hit, glyph, label, l, r) in [
 
         (Hit::Folder, "\u{E838}", t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹", es: "Carpeta de mods", de: "Mods-Ordner", fr: "Dossier des mods", tr: "Mod klasörü", tw: "模組資料夾", uk: "Тека модів"), SIDE, SIDE + 160),

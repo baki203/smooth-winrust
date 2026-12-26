@@ -169,7 +169,8 @@ mod imagelist_resize_tests {
             put(lv, LVM_SETVIEW, LV_VIEW_ICON as usize, 0);
             put(lv, LVM_SETVIEW, LV_VIEW_DETAILS as usize, 0);
             put(lv, LVM_SETITEMCOUNT, 40, 0);
-            assert_eq!(h(), 41);
+            let tall = compact::cur().details_row_h + 1; // of the style this PC is set to
+            assert_eq!(h(), tall);
             let mut sel: LVITEMW = std::mem::zeroed();
             sel.stateMask = LVIS_SELECTED;
             sel.state = LVIS_SELECTED;
@@ -180,9 +181,9 @@ mod imagelist_resize_tests {
             compact::set(true);
             // the state image list alone does not re-measure the rows
             ui::row_height(lv, true);
-            assert_eq!(h(), 41);
+            assert_eq!(h(), tall);
             repitch_details(lv);
-            assert_eq!(h(), 29);
+            assert_eq!(h(), compact::cur().details_row_h + 1);
             assert_eq!(put(lv, LVM_GETTOPINDEX, 0, 0), top);
             assert_eq!(put(lv, LVM_GETITEMSTATE, 17, LVIS_SELECTED as isize), selected);
             compact::set(false);

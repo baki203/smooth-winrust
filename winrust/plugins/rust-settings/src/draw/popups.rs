@@ -9,16 +9,22 @@ pub(super) unsafe fn paint_bar(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) {
         let rd = |v: i32| if t.square { 0 } else { p(v) };
         let body = a.fonts[0];
         let (r, e) = bar(cw, ch, a.dpi);
-        let rad = rd(14) * 2;
+        let rad = if winrust_common::style::frosted() { r.bottom - r.top } else { rd(14) * 2 };
         if a.pending > 0 {
-            shape(mem, r, winrust_common::style::pal().accent, rad); // the plain accent: white on it stays readable
+            let (fill, on) = if winrust_common::style::frosted() { winrust_common::style::main_button() } else { (winrust_common::style::pal().accent, rgb(255, 255, 255)) };
+            shape(mem, r, fill, rad); // the plain accent: white on it stays readable
             let msg = tf!("Оставить этот режим? Enter: оставить, Esc или {} с: вернуть", "Keep this mode? Enter keeps it, Esc or {} s goes back", ja: "このモードを維持しますか? Enter で維持、Esc または {} 秒後に元に戻ります", pt: "Manter este modo? Enter mantém, Esc ou {} s volta ao anterior", zh: "保留此模式？按 Enter 保留，按 Esc 或 {} s 后还原", es: "¿Mantener este modo? Enter lo mantiene; Esc o {} s lo revierten", de: "Diesen Modus beibehalten? Enter behält ihn, Esc oder {} s kehrt zurück", fr: "Conserver ce mode ? Entrée pour le garder, Échap ou {} s pour revenir en arrière", tr: "Bu mod kalsın mı? Enter ile onayla; Esc veya {} sn sonra geri döner", tw: "要保留此模式嗎？按 Enter 保留，按 Esc 或等待 {} 秒後還原", uk: "Залишити цей режим? Enter: залишити, Esc або {} с: повернути", a.pending);
-            text(mem, body, &msg, RECT { left: r.left + p(18), right: r.right - p(18), ..r }, rgb(255, 255, 255), DT_LEFT);
+            text(mem, body, &msg, RECT { left: r.left + p(18), right: r.right - p(18), ..r }, on, DT_LEFT);
         } else if let Some(pr) = &a.prompt {
             shape(mem, r, t.sep, rad);
             shape(mem, inset(r, 1), t.card, rad);
-            shape(mem, inset(e, -p(2)), t.accent, rd(8) * 2);
-            shape(mem, e, t.bg, rd(6) * 2);
+            if winrust_common::style::frosted() {
+                let e = inset(e, -p(4));
+                shape(mem, e, t.hover, e.bottom - e.top);
+            } else {
+                shape(mem, inset(e, -p(2)), t.accent, rd(8) * 2);
+                shape(mem, e, t.bg, rd(6) * 2);
+            }
             let ask = match pr {
                 Prompt::HotName => t!("Имя сети точки доступа (до 32 байт)", "Hotspot network name (up to 32 bytes)", ja: "ホットスポットのネットワーク名 (32 バイトまで)", pt: "Nome da rede do hotspot (até 32 bytes)", zh: "热点网络名称（最多 32 字节）", es: "Nombre de red del punto de acceso (hasta 32 bytes)", de: "Netzwerkname des Hotspots (bis zu 32 Byte)", fr: "Nom du réseau du point d’accès (32 octets maximum)", tr: "Erişim noktası ağ adı (en fazla 32 bayt)", tw: "熱點網路名稱（最多 32 位元組）", uk: "Назва мережі точки доступу (до 32 байтів)").into(),
                 Prompt::HotPass => t!("Новый пароль точки доступа (8–63 символа, латиница)", "New hotspot password (8–63 ASCII characters)", ja: "ホットスポットの新しいパスワード (ASCII 8 ～ 63 文字)", pt: "Nova senha do hotspot (8–63 caracteres ASCII)", zh: "新的热点密码（8–63 个 ASCII 字符）", es: "Nueva contraseña del punto de acceso (8–63 caracteres ASCII)", de: "Neues Hotspot-Kennwort (8–63 ASCII-Zeichen)", fr: "Nouveau mot de passe du point d’accès (8 à 63 caractères ASCII)", tr: "Yeni erişim noktası parolası (8-63 ASCII karakter)", tw: "新熱點密碼（8–63 個 ASCII 字元）", uk: "Новий пароль точки доступу (8–63 символи, латиниця)").into(),
@@ -58,7 +64,7 @@ pub(super) unsafe fn paint_pick(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) 
             };
             let hh = ((pr.bottom - pr.top) as f32 * (0.35 + 0.65 * k)) as i32;
             let r = if down { RECT { bottom: pr.top + hh, ..pr } } else { RECT { top: pr.bottom - hh, ..pr } };
-            let rad = rd(12) * 2;
+            let rad = if winrust_common::style::frosted() { p(winrust_common::style::ROUND.menu * 2) } else { rd(12) * 2 };
             glass::with_canvas(mem, |g| {
                 for n in [5, 3, 1] {
                     // a soft shadow, a little lower than the list
@@ -77,7 +83,7 @@ pub(super) unsafe fn paint_pick(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32) 
                 let ir = RECT { left: pr.left + p(6), top: pr.top + off + p(6 + PICK_ROW * j as i32), right: pr.right - p(6), bottom: pr.top + off + p(6 + PICK_ROW * (j as i32 + 1)) };
                 let tone = |c: u32| mix(t.card, c, k);
                 if pk.hover == Some(idx) {
-                    shape(mem, ir, tone(t.hover), rd(8) * 2);
+                    shape(mem, ir, tone(t.hover), if winrust_common::style::frosted() { ir.bottom - ir.top } else { rd(8) * 2 });
                 }
                 let sel = pk.cur == Some(idx);
                 ink.body(14.5, &pk.items[idx], RECT { left: ir.left + p(12), right: ir.right - p(36), ..ir }, tone(if sel { t.accent } else { t.fg }), DT_LEFT);

@@ -7,7 +7,7 @@ pub unsafe fn draw_status(h: HWND, dc: HDC) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
     // The window paints the left margin. The list and its header paint the right one, before the scrollbar.
-    let (top, bottom) = (sc(CHROME_H), cr.bottom - sc(STATUS_H));
+    let (top, bottom) = (sc(chrome_h()), cr.bottom - sc(status_h()));
     let nav = NAVWND.get() as HWND;
     let mut nw = if cr.right > sc(760) { sc(clamp_nav_w(nav_w_vis().round() as i32, cr.right, SCALE.get())) } else { 0 };
     if !nav.is_null() {
@@ -19,7 +19,7 @@ pub unsafe fn draw_status(h: HWND, dc: HDC) {
         }
     }
     if bottom > top {
-        let right = nw + sc(LIST_MARGIN);
+        let right = nw + list_margin();
         fill(dc, rc(nw, top, right, bottom), listbg(), 0);
         let list = ST.with(|c| c.try_borrow().ok().map_or(ptr::null_mut(), |s| s.list));
         let hdr: HWND = if list.is_null() { ptr::null_mut() } else { SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND };
@@ -37,12 +37,12 @@ pub unsafe fn draw_status(h: HWND, dc: HDC) {
         }
     }
 
-    let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
+    let strip = rc(0, cr.bottom - sc(status_h()), cr.right, cr.bottom);
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &strip, bg);
     DeleteObject(bg);
     backdrop(dc, strip, Part::Status);
-    fill(dc, rc(0, strip.top, cr.right, strip.top + 1), pal().line, 0); // hairline above the status line
+    if !frosted() { fill(dc, rc(0, strip.top, cr.right, strip.top + 1), pal().line, 0); } // hairline above the status line
     let snap = ST.with(|c| {
         c.try_borrow().ok().map(|s| {
             // selected count and the total size of the selected files
@@ -73,12 +73,12 @@ pub unsafe fn draw_status(h: HWND, dc: HDC) {
             t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір"),
         ][SORT_COL.load(Relaxed).min(3)];
         let right = format!("{by} {}", if SORT_ASC.load(Relaxed) { "\u{2191}" } else { "\u{2193}" });
-        let f = font(12, 400, ui_face()) as HFONT;
+        let f = font(if frosted() { 15 } else { 12 }, 400, ui_face()) as HFONT;
         let of = SelectObject(dc, f);
         SetBkMode(dc, TRANSPARENT as i32);
-        text(dc, &left, rc(strip.left + sc(14), strip.top, strip.right / 2, strip.bottom), pal().dim, DT_LEFT);
+        text(dc, &left, rc(strip.left + sc(if frosted() { 32 } else { 14 }), strip.top, strip.right / 2, strip.bottom), pal().dim, DT_LEFT);
         if !drives {
-            text(dc, &right, rc(strip.right / 2, strip.top, strip.right - sc(14), strip.bottom), pal().dim, DT_RIGHT);
+            text(dc, &right, rc(strip.right / 2, strip.top, strip.right - sc(if frosted() { 32 } else { 14 }), strip.bottom), pal().dim, DT_RIGHT);
         }
         SelectObject(dc, of);
         DeleteObject(f);
@@ -88,6 +88,6 @@ pub unsafe fn draw_status(h: HWND, dc: HDC) {
 pub unsafe fn status_dirty(h: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
-    let strip = rc(0, cr.bottom - sc(STATUS_H), cr.right, cr.bottom);
+    let strip = rc(0, cr.bottom - sc(status_h()), cr.right, cr.bottom);
     InvalidateRect(h, &strip, 0);
 }

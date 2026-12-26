@@ -134,7 +134,7 @@ impl App {
                         self.dirty |= topic::MEDIA;
                     }
                 }
-                let _ = self.to.media.send(c);
+                self.to.media.send(c);
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
@@ -209,7 +209,7 @@ impl App {
             }
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::NotesClear => {
-                let _ = self.to.notes.send(notify::Cmd::Clear);
+                self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
@@ -259,12 +259,12 @@ impl App {
 
             Act::Wifi(on) => {
                 self.st.net.wifi = Some(on);
-                let _ = self.to.net.send(net::Cmd::WifiPower(on));
+                self.to.net.send(net::Cmd::WifiPower(on));
                 self.dirty |= topic::NET;
             }
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
-                let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
+                self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
             Act::Connect(ssid, ask) => {
@@ -275,32 +275,32 @@ impl App {
                     self.dirty |= topic::VIEW;
                 } else {
                     self.st.wifi_ask = None;
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, None));
+                    self.to.net.send(net::Cmd::Connect(ssid, None));
                 }
             }
             Act::Disconnect => {
-                let _ = self.to.net.send(net::Cmd::Disconnect);
+                self.to.net.send(net::Cmd::Disconnect);
             }
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
-                let _ = self.to.audio.send(audio::Cmd::Device(id));
+                self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
+                self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
                 self.st.sound.muted ^= true;
-                let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                self.to.audio.send(audio::Cmd::ToggleMute);
                 self.dirty |= topic::SOUND;
             }
             Act::MuteApp(exe, on) => {
                 for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
                     s.muted = on;
                 }
-                let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
+                self.to.audio.send(audio::Cmd::SessionMute(exe, on));
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
@@ -457,7 +457,7 @@ impl App {
     }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+            self.to.notes.send(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
@@ -533,7 +533,7 @@ impl App {
             }
             Field::WifiPassword => {
                 if let Some(ssid) = self.st.wifi_ask.take() {
-                    let _ = self.to.net.send(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
+                    self.to.net.send(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
                 }
                 clear(self);
                 self.set_field(None);

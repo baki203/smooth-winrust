@@ -13,6 +13,8 @@
 //! itself that way forever). Other callers keep `runas /trustlevel`; ShellExecuteW is the last resort.
 
 mod paths;
+#[cfg(feature = "tasks")]
+pub mod task;
 
 pub use paths::{file_command_lines, is_program, program_data_dir, program_files_dir, system_program};
 

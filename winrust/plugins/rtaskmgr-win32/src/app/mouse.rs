@@ -53,18 +53,18 @@ impl App {
                     return (0..cols.len()).find(|&i| x >= lay.col_x[i] && x < lay.col_x[i + 1]).map_or(Hit::None, Hit::Header);
                 }
                 if lay.rows_area.contains(x, y) {
-                    let content = ui.rows.len() as f64 * (ROW_H * self.scale).round();
-                    if content > lay.rows_area.h() as f64 && x >= lay.rows_area.r - (10.0 * self.scale) as i32 {
+                    let content = ui.rows.len() as f64 * (row_h() * self.scale).round();
+                    if content > lay.rows_area.h() as f64 && x >= lay.rows_area.r - (if glass() { 14.0 } else { 10.0 } * self.scale) as i32 {
                         return Hit::VBar;
                     }
-                    let i = ((y - lay.rows_area.t) as f64 + ui.scroll) / (ROW_H * self.scale).round();
+                    let i = ((y - lay.rows_area.t) as f64 + ui.scroll) / (row_h() * self.scale).round();
                     let i = i.floor() as usize;
                     if i < ui.rows.len() {
                         let r = &ui.rows[i];
                         if r.header {
                             return Hit::None; // a section heading is no row to select
                         }
-                        let chev_x = lay.col_x[0] + (12.0 * self.scale) as i32 + r.depth as i32 * (22.0 * self.scale) as i32;
+                        let chev_x = lay.col_x[0] + (if glass() { 36.0 } else { 12.0 } * self.scale) as i32 + r.depth as i32 * (22.0 * self.scale) as i32;
                         if matches!(ui.page, Page::Processes | Page::Users) && r.expandable && x >= chev_x - (4.0 * self.scale) as i32 && x < chev_x + (22.0 * self.scale) as i32 {
                             return Hit::Chevron(i);
                         }
@@ -106,7 +106,7 @@ impl App {
                 drop(ui);
                 {
                     let mut d = self.data.borrow_mut();
-                    let v = d.cfg.colw.entry(page as usize).or_insert_with(|| columns(page).iter().map(|c| c.w).collect());
+                    let v = d.cfg.colw.entry(col_key(page)).or_insert_with(|| columns(page).iter().map(|c| c.w).collect());
                     if v.len() < j + 1 {
                         v.resize(j + 1, 0.0);
                     }
@@ -124,7 +124,7 @@ impl App {
                 let (content, area) = if ui.page == Page::Performance {
                     (lay.perf_content_h, lay.perf_main.h() as f64)
                 } else {
-                    (ui.rows.len() as f64 * (ROW_H * self.scale).round(), lay.rows_area.h() as f64)
+                    (ui.rows.len() as f64 * (row_h() * self.scale).round(), lay.rows_area.h() as f64)
                 };
                 if content > area && area > 0.0 {
                     let thumb = ((area / content) * area).max(24.0 * self.scale).min(area);

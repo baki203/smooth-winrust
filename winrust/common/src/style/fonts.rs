@@ -50,7 +50,8 @@ pub(super) fn set_custom_ui_font_in(
 ) -> Result<(), String> {
     let clean = parse_font_substitute(face).map(str::to_string);
     // Read now, not from the cache: after a failed read that holds the defaults, and writing them would lose the Oxid settings.
-    let glass = dir.and_then(|d| read_or_missing(&d.join("glass.txt")).ok()).map(|t| parse_glass(&t));
+    let text = dir.and_then(|d| read_or_missing(&d.join("glass.txt")).ok());
+    let glass = text.as_deref().map(parse_glass);
     match &clean {
         Some(name) => write_file_in(dir, "ui-font.txt", name).map_err(|e| e.to_string())?,
         None => {
@@ -70,7 +71,7 @@ pub(super) fn set_custom_ui_font_in(
     };
     if let (Some(mut g), Some(f)) = (glass, next_font) {
         g.font = f;
-        if write_file_in(dir, "glass.txt", &glass_text(&g)).is_ok() {
+        if write_file_in(dir, "glass.txt", &super::variants::keep_variant(text.as_deref().unwrap_or_default(), &glass_text(&g))).is_ok() {
             glass_cache.store(g);
         }
     }
@@ -159,6 +160,11 @@ pub fn load_private_fonts() {
             PRIVATE_INTER.store(true, Relaxed);
         }
     }
+}
+
+/// The last-but-one argument of CreateFontW: grey edges on glass, where ClearType's colours would show as fringes.
+pub fn text_quality() -> u32 {
+    if style() == Style::Glass { 4 } else { 5 }
 }
 
 /// The UI font of the current style.

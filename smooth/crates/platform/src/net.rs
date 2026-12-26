@@ -1,6 +1,6 @@
 //! Connection, Wi-Fi networks, Bluetooth.
+use crate::util::Worker;
 use crate::Post;
-use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 use windows::core::*;
 use windows::Devices::Bluetooth::*;
@@ -239,30 +239,34 @@ fn paired() -> Vec<Bluetooth> {
     out
 }
 
-pub fn start(post: Post<Net>) -> Sender<Cmd> {
-    let (tx, rx) = channel();
-    let own = tx.clone();
-    crate::util::thread("network", move || {
-        let send = own.clone();
-        let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
-            let _ = send.send(Cmd::Refresh);
-            Ok(())
-        }));
-        for kind in [RadioKind::WiFi, RadioKind::Bluetooth] {
-            if let Some(r) = radio(kind) {
-                let send = own.clone();
-                let _ = r.StateChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| {
-                    let _ = send.send(Cmd::Refresh);
-                    Ok(())
-                }));
-                // Keep it: the event dies with the object.
-                std::mem::forget(r);
-            }
+/// Have changes of the connection and of the radios reported.
+fn listen(me: &Worker<Cmd>) {
+    let tx = me.clone();
+    let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
+        tx.send(Cmd::Refresh);
+        Ok(())
+    }));
+    for kind in [RadioKind::WiFi, RadioKind::Bluetooth] {
+        if let Some(r) = radio(kind) {
+            let tx = me.clone();
+            let _ = r.StateChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+                tx.send(Cmd::Refresh);
+                Ok(())
+            }));
+            // Keep it: the event dies with the object.
+            std::mem::forget(r);
         }
-        let mut net = Net::default();
-        let mut last = None;
-        let mut cmd = Cmd::Refresh;
-        loop {
+    }
+}
+
+pub fn start(post: Post<Net>) -> Worker<Cmd> {
+    let mut net = Net::default();
+    let mut last = None;
+    let w = Worker::staying("network", move |me, all| {
+        if last.is_none() {
+            listen(me);
+        }
+        for cmd in all {
             let scan = matches!(cmd, Cmd::Scan);
             match cmd {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
@@ -270,22 +274,22 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {
-                        later(&own, 1500, Cmd::Check(ssid, 10));
+                        later(me, 1500, Cmd::Check(ssid, 10));
                     }
-                    later(&own, 2500, Cmd::Scan);
+                    later(me, 2500, Cmd::Scan);
                 }
                 Cmd::Check(ssid, left) => {
                     if let Some(w) = Wlan::open() {
                         let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
                         if on {
-                            later(&own, 0, Cmd::Scan);
+                            later(me, 0, Cmd::Scan);
                         } else if left > 0 {
-                            later(&own, 1500, Cmd::Check(ssid, left - 1));
+                            later(me, 1500, Cmd::Check(ssid, left - 1));
                         } else {
                             // A wrong password must not stay, or nobody would be asked for the right one.
                             w.forget(&ssid);
                             net.failed = Some(ssid);
-                            later(&own, 0, Cmd::Scan);
+                            later(me, 0, Cmd::Scan);
                         }
                     }
                 }
@@ -313,19 +317,17 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 last = Some(net.clone());
                 post(net.clone());
             }
-            cmd = match rx.recv() {
-                Ok(c) => c,
-                Err(_) => break,
-            };
         }
+        None
     });
-    tx
+    w.send(Cmd::Refresh);
+    w
 }
-fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
+fn later(tx: &Worker<Cmd>, ms: u64, c: Cmd) {
     let tx = tx.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(ms));
-        let _ = tx.send(c);
+        tx.send(c);
     });
 }
 

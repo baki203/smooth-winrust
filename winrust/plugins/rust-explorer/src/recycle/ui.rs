@@ -16,6 +16,7 @@ pub fn run() {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window::proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: CreateSolidBrush(crate::ui::pal().bg), ..std::mem::zeroed() });
         let p = winrust_common::place::centered(crate::ui::sc(1040), crate::ui::sc(640));
         let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+        crate::ui::dialog_frame(h, "\u{E74D}");
         crate::ui::dark_title(h);
         winrust_common::icons::apply(h, 1);
         ShowWindow(h, SW_SHOWNORMAL);
@@ -56,6 +57,7 @@ pub(super) unsafe fn create(h: HWND) {
     EDIT.set(edit);
     style_edit(edit);
     SetWindowSubclass(edit, Some(edit_sub), 1, 0);
+    winrust_common::glass::child::edit(edit);
     reload(h);
 }
 
@@ -79,9 +81,8 @@ pub(super) unsafe fn reload(h: HWND) {
 }
 
 pub(super) unsafe fn invalidate_header(h: HWND) {
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut cr);
-    let head = rc(0, 0, cr.right, crate::ui::sc(HEAD_H));
+    let cr = winrust_common::glass::frame::content(h);
+    let head = rc(0, 0, cr.right, crate::ui::sc(HEAD_H) + winrust_common::glass::frame::shift(h));
     InvalidateRect(h, &head, 0);
 }
 
@@ -139,7 +140,7 @@ pub(super) fn selected() -> Vec<usize> {
 }
 
 pub(super) fn ask(h: HWND, text: &str) -> bool {
-    unsafe { MessageBoxW(h, w(text).as_ptr(), w(title()).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+    unsafe { winrust_common::glass::MessageBoxW(h, w(text).as_ptr(), w(title()).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
 }
 
 /// Runs `op` on the items at `idx`; the ones that failed are named in one message. The ones that succeeded leave the
@@ -196,15 +197,14 @@ pub(super) unsafe fn command(h: HWND, id: usize) {
 }
 
 pub(super) unsafe fn layout(h: HWND) {
-    let mut r: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut r);
+    let (r, down) = (winrust_common::glass::frame::content(h), winrust_common::glass::frame::shift(h));
     let (pad, top) = (crate::ui::sc(12), crate::ui::sc(HEAD_H));
     let list = LIST.get();
-    MoveWindow(list, pad, top, (r.right - 2 * pad).max(0), (r.bottom - top - pad).max(0), 1);
+    MoveWindow(list, pad, top + down, (r.right - 2 * pad).max(0), (r.bottom - top - pad).max(0), 1);
     crate::ui::fit_columns(list);
     let sr = search_rect(h);
     let eh = crate::ui::sc(20);
-    MoveWindow(EDIT.get(), sr.left + crate::ui::sc(42), (sr.top + sr.bottom - eh) / 2, (sr.right - sr.left - crate::ui::sc(56)).max(0), eh, 1);
+    MoveWindow(EDIT.get(), sr.left + crate::ui::sc(42), (sr.top + sr.bottom - eh) / 2 + down, (sr.right - sr.left - crate::ui::sc(56)).max(0), eh, 1);
     InvalidateRect(h, ptr::null(), 0);
 }
 

@@ -7,8 +7,16 @@ use super::*;
 /// # Safety
 /// Keep the DC, bitmap and fonts valid until finish_text_frame on this thread.
 pub unsafe fn begin_text_frame(dc: HDC, w: i32, h: i32) {
+    unsafe { begin_text_in(dc, RECT { left: 0, top: 0, right: w, bottom: h }) }
+}
+
+/// The same for the part `r` of the picture, a row of a list.
+///
+/// # Safety
+/// As `begin_text_frame`.
+pub unsafe fn begin_text_in(dc: HDC, r: RECT) {
     LABELS.set(Some(TextFrame {
-        dc, bounds: WRECT { left: 0, top: 0, right: w, bottom: h },
+        dc, bounds: WRECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
         premul: is_premultiplied(), labels: Vec::with_capacity(96),
     }));
 }
@@ -29,11 +37,14 @@ pub unsafe fn finish_text_frame() {
                 *slot = None;
                 return false;
             }
+            if !frame.premul { e.edges(); }
             rt.BeginDraw();
+            let (x, y) = (frame.bounds.left as f32, frame.bounds.top as f32);
+            let local = |r: &D2D_RECT_F| D2D_RECT_F { left: r.left - x, top: r.top - y, right: r.right - x, bottom: r.bottom - y };
             for item in &frame.labels {
-                rt.PushAxisAlignedClip(&item.clip, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
+                rt.PushAxisAlignedClip(&local(&item.clip), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
                 brush.SetColor(&item.color);
-                rt.DrawText(&item.text, &item.format, &item.rect, brush, item.flags, DWRITE_MEASURING_MODE_NATURAL);
+                rt.DrawText(&item.text, &item.format, &local(&item.rect), brush, item.flags, DWRITE_MEASURING_MODE_NATURAL);
                 rt.PopAxisAlignedClip();
             }
             if rt.EndDraw(None, None).is_err() { *slot = None; return false; }

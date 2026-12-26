@@ -38,7 +38,7 @@ pub(super) fn find_next() -> bool {
 
 pub(super) fn ask_find() -> bool {
     let last = FIND.with_borrow(|f| f.0.clone());
-    let Some(s) = prompt(main_h(), t!("Найти", "Find", tw: "尋找", uk: "Знайти", es: "Buscar"), &last) else { return false };
+    let Some(s) = prompt(main_h(), t!("Найти", "Find", tw: "尋找", uk: "Знайти", es: "Buscar", de: "Suchen"), &last) else { return false };
     FIND.with_borrow_mut(|f| f.0 = s);
     true
 }
@@ -48,15 +48,15 @@ pub(super) fn replace() {
         return;
     }
     let last = FIND.with_borrow(|f| f.1.clone());
-    let Some(with) = prompt(main_h(), t!("Заменить на", "Replace with", tw: "取代為", uk: "Замінити на", es: "Reemplazar por"), &last) else { return };
+    let Some(with) = prompt(main_h(), t!("Заменить на", "Replace with", tw: "取代為", uk: "Замінити на", es: "Reemplazar por", de: "Ersetzen durch"), &last) else { return };
     FIND.with_borrow_mut(|f| f.1 = with.clone());
     let e = edit();
     let old = text(e).replace("\r\n", "\n").replace('\r', "\n");
     let (new, n) = replace_all(&old, &FIND.with_borrow(|f| f.0.clone()), &with);
     if n == 0 {
-        return info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", es: "No encontrado"));
+        return info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", es: "No encontrado", de: "Nicht gefunden"));
     }
-    if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?", tw: "要取代 {n} 個符合項目嗎？", uk: "Замінити збігів: {n}?", es: "¿Reemplazar las {n} coincidencias?")) {
+    if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?", tw: "要取代 {n} 個符合項目嗎？", uk: "Замінити збігів: {n}?", es: "¿Reemplazar las {n} coincidencias?", de: "{n} Treffer ersetzen?")) {
         // one replacement of everything, so one Ctrl+Z takes it all back
         send(e, EM_SETSEL, 0, -1);
         send(e, EM_REPLACESEL, 1, w(&new).as_ptr() as isize);
@@ -113,12 +113,12 @@ pub(super) fn command(id: usize) {
         5 => close_all(),
         6 => {
             if ask_find() && !find_next() {
-                info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", es: "No encontrado"));
+                info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", es: "No encontrado", de: "Nicht gefunden"));
             }
         }
         7 => {
             if !find_next() {
-                info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", es: "No encontrado"));
+                info(main_h(), t!("Не найдено", "Not found", tw: "找不到", uk: "Не знайдено", es: "No encontrado", de: "Nicht gefunden"));
             }
         }
         8 => {
@@ -154,11 +154,12 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_CREATE => {
             MAIN_H.set(h as isize);
             set_kind(ctl(h, "BUTTON", "+", BS_PUSHBUTTON as u32, 0, 90), KIND_FLAT_STRIP);
+            set_kind(ctl(h, "BUTTON", "⌄", BS_PUSHBUTTON as u32, 0, LIST), KIND_FLAT_STRIP);
             unsafe { SetPropW(h, w("wr-strip").as_ptr(), 1 as HANDLE) };
             menu(h, &[
-                (t!("Файл", "File", tw: "檔案", uk: "Файл", es: "Archivo"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N", tw: "新增索引標籤\tCtrl+N", uk: "Нова вкладка\tCtrl+N", es: "Nueva pestaña\tCtrl+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O", tw: "開啟…\tCtrl+O", uk: "Відкрити…\tCtrl+O", es: "Abrir…\tCtrl+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S", tw: "儲存\tCtrl+S", uk: "Зберегти\tCtrl+S", es: "Guardar\tCtrl+S")), (4, t!("Сохранить как…", "Save as…", tw: "另存新檔…", uk: "Зберегти як…", es: "Guardar como…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P", tw: "列印…\tCtrl+P", uk: "Друк…\tCtrl+P", es: "Imprimir…\tCtrl+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W", tw: "關閉索引標籤\tCtrl+W", uk: "Закрити вкладку\tCtrl+W", es: "Cerrar pestaña\tCtrl+W")), (5, t!("Выход", "Exit", tw: "結束", uk: "Вихід", es: "Salir"))]),
-                (t!("Правка", "Edit", tw: "編輯", uk: "Редагування", es: "Editar"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", tw: "復原\tCtrl+Z", uk: "Скасувати\tCtrl+Z", es: "Deshacer\tCtrl+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y", tw: "重做\tCtrl+Y", uk: "Повторити\tCtrl+Y", es: "Rehacer\tCtrl+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", tw: "尋找…\tCtrl+F", uk: "Знайти…\tCtrl+F", es: "Buscar…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3", tw: "找下一個\tF3", uk: "Знайти далі\tF3", es: "Buscar siguiente\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H", tw: "取代…\tCtrl+H", uk: "Замінити…\tCtrl+H", es: "Reemplazar…\tCtrl+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A", tw: "全選\tCtrl+A", uk: "Виділити все\tCtrl+A", es: "Seleccionar todo\tCtrl+A"))]),
-                (t!("Вид", "View", tw: "檢視", uk: "Вигляд", es: "Ver"), &[(14, t!("Шрифт…", "Font…", tw: "字型…", uk: "Шрифт…", es: "Fuente…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++", tw: "放大\tCtrl++", uk: "Збільшити\tCtrl++", es: "Acercar\tCtrl++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-", tw: "縮小\tCtrl+-", uk: "Зменшити\tCtrl+-", es: "Alejar\tCtrl+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0", tw: "重設縮放\tCtrl+0", uk: "Звичайний розмір\tCtrl+0", es: "Restablecer zoom\tCtrl+0")), (0, ""), (19, t!("Восстанавливать предыдущую сессию", "Restore previous session", tw: "還原上一次的工作階段", uk: "Відновлювати попередню сесію", es: "Restaurar sesión anterior"))]),
+                (t!("Файл", "File", tw: "檔案", uk: "Файл", es: "Archivo", de: "Datei"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N", tw: "新增索引標籤\tCtrl+N", uk: "Нова вкладка\tCtrl+N", es: "Nueva pestaña\tCtrl+N", de: "Neuer Tab\tStrg+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O", tw: "開啟…\tCtrl+O", uk: "Відкрити…\tCtrl+O", es: "Abrir…\tCtrl+O", de: "Öffnen…\tStrg+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S", tw: "儲存\tCtrl+S", uk: "Зберегти\tCtrl+S", es: "Guardar\tCtrl+S", de: "Speichern\tStrg+S")), (4, t!("Сохранить как…", "Save as…", tw: "另存新檔…", uk: "Зберегти як…", es: "Guardar como…", de: "Speichern unter…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P", tw: "列印…\tCtrl+P", uk: "Друк…\tCtrl+P", es: "Imprimir…\tCtrl+P", de: "Drucken…\tStrg+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W", tw: "關閉索引標籤\tCtrl+W", uk: "Закрити вкладку\tCtrl+W", es: "Cerrar pestaña\tCtrl+W", de: "Tab schließen\tStrg+W")), (5, t!("Выход", "Exit", tw: "結束", uk: "Вихід", es: "Salir", de: "Beenden"))]),
+                (t!("Правка", "Edit", tw: "編輯", uk: "Редагування", es: "Editar", de: "Bearbeiten"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", tw: "復原\tCtrl+Z", uk: "Скасувати\tCtrl+Z", es: "Deshacer\tCtrl+Z", de: "Rückgängig\tStrg+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y", tw: "重做\tCtrl+Y", uk: "Повторити\tCtrl+Y", es: "Rehacer\tCtrl+Y", de: "Wiederholen\tStrg+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", tw: "尋找…\tCtrl+F", uk: "Знайти…\tCtrl+F", es: "Buscar…\tCtrl+F", de: "Suchen…\tStrg+F")), (7, t!("Найти далее\tF3", "Find next\tF3", tw: "找下一個\tF3", uk: "Знайти далі\tF3", es: "Buscar siguiente\tF3", de: "Weitersuchen\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H", tw: "取代…\tCtrl+H", uk: "Замінити…\tCtrl+H", es: "Reemplazar…\tCtrl+H", de: "Ersetzen…\tStrg+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A", tw: "全選\tCtrl+A", uk: "Виділити все\tCtrl+A", es: "Seleccionar todo\tCtrl+A", de: "Alles auswählen\tStrg+A"))]),
+                (t!("Вид", "View", tw: "檢視", uk: "Вигляд", es: "Ver", de: "Ansicht"), &[(14, t!("Шрифт…", "Font…", tw: "字型…", uk: "Шрифт…", es: "Fuente…", de: "Schriftart…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++", tw: "放大\tCtrl++", uk: "Збільшити\tCtrl++", es: "Acercar\tCtrl++", de: "Vergrößern\tStrg++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-", tw: "縮小\tCtrl+-", uk: "Зменшити\tCtrl+-", es: "Alejar\tCtrl+-", de: "Verkleinern\tStrg+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0", tw: "重設縮放\tCtrl+0", uk: "Звичайний розмір\tCtrl+0", es: "Restablecer zoom\tCtrl+0", de: "Zoom zurücksetzen\tStrg+0")), (0, ""), (19, t!("Восстанавливать предыдущую сессию", "Restore previous session", tw: "還原上一次的工作階段", uk: "Відновлювати попередню сесію", es: "Restaurar sesión anterior", de: "Letzte Sitzung wiederherstellen"))]),
             ]);
             // the menus open from buttons under the tabs, not from a bar above them
             unsafe {
@@ -167,13 +168,26 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 SetMenu(h, std::ptr::null_mut());
             }
             sync_restore_menu();
-            for (i, name) in [t!("Файл", "File", tw: "檔案", uk: "Файл", es: "Archivo"), t!("Правка", "Edit", tw: "編輯", uk: "Редагування", es: "Editar"), t!("Вид", "View", tw: "檢視", uk: "Вигляд", es: "Ver")].into_iter().enumerate() {
+            for (i, name) in [t!("Файл", "File", tw: "檔案", uk: "Файл", es: "Archivo", de: "Datei"), t!("Правка", "Edit", tw: "編輯", uk: "Редагування", es: "Editar", de: "Bearbeiten"), t!("Вид", "View", tw: "檢視", uk: "Вигляд", es: "Ver", de: "Ansicht")].into_iter().enumerate() {
                 set_kind(ctl(h, "BUTTON", name, BS_PUSHBUTTON as u32, 0, MENUS + i), KIND_FLAT);
             }
             unsafe { DragAcceptFiles(h, 1) };
         }
-        WM_SIZE => layout(),
+        WM_SIZE => {
+            // a narrower window: the tab in use stays in the strip
+            if wp as u32 != SIZE_MINIMIZED { reveal(CUR.get()); }
+            layout();
+        }
         WM_PAINT => paint(h),
+        // over the tabs the wheel turns the strip
+        WM_MOUSEWHEEL => {
+            let mut at = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            unsafe { ScreenToClient(h, &mut at) };
+            if !(0..strip_h()).contains(&at.y) { return unsafe { DefWindowProcW(h, msg, wp, lp) }; }
+            let up = (wp >> 16) as i16 > 0;
+            FIRST.set(if up { FIRST.get().saturating_sub(1) } else { FIRST.get() + 1 }); // layout stops it at the end
+            layout();
+        }
         WM_NOTIFY if unsafe { (*(lp as *const NMHDR)).code } == RE_SELCHANGE => status_redraw(),
         WM_SETFOCUS if DOCS.with_borrow(|d| !d.is_empty()) => {
             unsafe { SetFocus(edit()) };
@@ -186,6 +200,8 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 schedule_save();
             } else if code == BN_CLICKED && id == 90 {
                 new_tab();
+            } else if code == BN_CLICKED && id == LIST {
+                if let Some(i) = pick_tab() { switch(i); }
             } else if code == BN_CLICKED && (MENUS..MENUS + 3).contains(&id) {
                 if id == MENUS + 2 {
                     sync_restore_menu();
@@ -200,7 +216,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                         ScreenToClient(lp as HWND, &mut at);
                     }
                     switch(i);
-                    if at.x > client(lp as HWND).0 - px(30) {
+                    if at.x > client(lp as HWND).0 - pick(30, 36) {
                         close_tab();
                     }
                 }

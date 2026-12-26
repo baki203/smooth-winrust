@@ -43,7 +43,7 @@ pub fn perf_items_for<'a>(d: &'a Data, only: Option<PerfKind>) -> Vec<PerfItem<'
     let s = &d.series;
     let last = |q: &VecDeque<f32>| q.back().copied().unwrap_or(0.0);
     let si = &d.sysinfo;
-    let speed = si.base_mhz as f32 * d.sample.cpu_perf.max(1.0) / 100.0 / 1000.0;
+    let speed = si.base_mhz as f32 * if d.sample.cpu_perf > 0.0 { d.sample.cpu_perf / 100.0 } else { 1.0 } / 1000.0; // no counter yet: the base speed
     let total = d.mem_total;
     let used = d.mem_used;
     let cpu_brand = d.cpu_brand.clone();

@@ -54,6 +54,7 @@ pub(crate) const BT_PAGE: usize = 4;
 pub(crate) const APPS_PAGE: usize = 5;
 pub(crate) const DEFAULT_APPS_PAGE: usize = 6;
 pub(crate) const WU_PAGE: usize = 7;
+pub(crate) const LOOK_PAGE: usize = 8;
 pub(crate) const MENU_PAGE: usize = 9;
 pub(crate) const SECURITY_PAGE: usize = 10;
 pub(crate) const SHORTCUTS_PAGE: usize = 11;

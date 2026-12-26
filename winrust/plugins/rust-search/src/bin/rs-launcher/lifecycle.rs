@@ -168,7 +168,7 @@ pub(crate) unsafe fn step(h: HWND) {
         let mut moving = false;
         let want_row = (s.sel - s.top) as f32;
         if winrust_common::motion::enabled() {
-            ease(&mut s.alpha, s.ta, k, 0.004, &mut moving);
+            if frosted() { s.alpha = s.ta; } else { ease(&mut s.alpha, s.ta, k, 0.004, &mut moving); }
             ease(&mut s.height, s.th, k, 0.6, &mut moving);
             ease(&mut s.slide, 0.0, k, 0.6, &mut moving);
             ease(&mut s.sel_f, want_row, ks, 0.01, &mut moving);

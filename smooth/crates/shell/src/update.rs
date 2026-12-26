@@ -54,7 +54,7 @@ pub fn look(link: &Link) {
     let link = link.clone();
     thread("update", move || {
         let path = format!("repos/{REPO}/releases/latest");
-        let text = match web::get(&format!("https://api.github.com/{path}")) {
+        let text = match crate::jobs::get(&link, &format!("https://api.github.com/{path}")) {
             Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
             r => r.map(Some),
         };

@@ -55,11 +55,13 @@ pub(super) fn equals(h: HWND) {
             if r != s {
                 let line = format!("{s} = {r}");
                 send(item(HISTORY), LB_INSERTSTRING, 0, w(&line).as_ptr() as isize);
+                reach(item(HISTORY), &line);
                 LINES.with_borrow_mut(|l| l.insert(0, r.clone()));
+                if glass() { layout(h); } // the list has something to show now
             }
             put(&r);
         }
-        None => info(h, t!("Не получается посчитать", "Cannot calculate that", tw: "無法計算此算式", uk: "Не вдається обчислити", es: "No se puede calcular eso")),
+        None => info(h, t!("Не получается посчитать", "Cannot calculate that", tw: "無法計算此算式", uk: "Не вдається обчислити", es: "No se puede calcular eso", de: "Das lässt sich nicht berechnen")),
     }
 }
 
@@ -107,10 +109,10 @@ pub(super) fn set_mode(h: HWND, mode: Mode) {
         Mode::Standard => (560, 500),
         Mode::Scientific => (760, 500),
         Mode::Programmer => (760, 580),
-        Mode::Converter => (440, 260),
+        Mode::Converter => (440, if glass() { 268 } else { 260 }),
     };
     unsafe {
-        SetWindowPos(h, std::ptr::null_mut(), 0, 0, px(width), px(height), SWP_NOMOVE | SWP_NOZORDER);
+        SetWindowPos(h, std::ptr::null_mut(), 0, 0, px(width), px(height + if glass() { 100 } else { 0 }), SWP_NOMOVE | SWP_NOZORDER);
         send(h, WM_SIZE, 0, 0);
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 1);
     }
@@ -119,8 +121,9 @@ pub(super) fn set_mode(h: HWND, mode: Mode) {
 
 pub(super) fn layout(h: HWND) {
     let (cx, cy) = client(h);
-    let gap = px(4);
+    let gap = pick(4, 8);
     let mode = MODE.get();
+    if glass() { return layout_glass(cx, cy, gap, mode); }
     place(item(FIELD), gap, gap, cx - 2 * gap, px(52));
     let mut top = px(60);
     if mode == Mode::Converter {
@@ -149,6 +152,35 @@ pub(super) fn layout(h: HWND) {
         place(item(EXTRA0 + i as usize), gap + (i % 3) * kw, top + (i / 3 + 1) * kh, kw - gap, kh - gap);
     }
     place(item(HISTORY), cx - history, top, history - gap, cy - top - gap);
+}
+
+/// The Glass style: the field in a card of 64, keys 8 apart, the history in a column beside them.
+fn layout_glass(cx: i32, cy: i32, gap: i32, mode: Mode) {
+    place(item(FIELD), 0, 0, cx, px(64));
+    let mut top = px(64) + px(16);
+    if mode == Mode::Converter {
+        let half = (cx - gap) / 2;
+        place(item(CAT), 0, top, cx, px(200));
+        place(item(FROM), 0, top + px(48), half, px(240));
+        place(item(TO), half + gap, top + px(48), half, px(240));
+        place(item(RESULT), 0, top + px(104), cx, px(64));
+        return;
+    }
+    if mode == Mode::Programmer {
+        place(item(BASES), 0, top, cx, px(112));
+        top += px(128);
+    }
+    // the keys have the whole width until there is a result to list
+    let some = LINES.with_borrow(|l| !l.is_empty());
+    unsafe { ShowWindow(item(HISTORY), if some { SW_SHOW } else { SW_HIDE }) };
+    let (history, columns) = (if some { px(176) + px(16) } else { 0 }, if mode == Mode::Standard { 4 } else { 7 });
+    let area = cx - history + gap; // with the gap after the last column
+    let (kw, kh) = (area / columns, (cy - top + gap) / 7);
+    let left = columns - 4;
+    for i in 0..4 { place(item(KEY0 + BASE.len() + i as usize), i * (area / 4), top, area / 4 - gap, kh - gap); }
+    for i in 0..24 { place(item(KEY0 + i as usize), (left + i % 4) * kw, top + (i / 4 + 1) * kh, kw - gap, kh - gap); }
+    for i in 0..12 { place(item(EXTRA0 + i as usize), (i % 3) * kw, top + (i / 3 + 1) * kh, kw - gap, kh - gap); }
+    place(item(HISTORY), cx - history + px(16), top, history - px(16), cy - top);
 }
 
 pub(super) fn press(h: HWND, key: &str) {
@@ -183,7 +215,6 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             let e = ctl(h, "EDIT", "", WS_TABSTOP | (ES_RIGHT | ES_AUTOHSCROLL) as u32, WS_EX_CLIENTEDGE, FIELD);
             send(e, WM_SETFONT, font("Segoe UI", 20) as usize, 1);
             ctl(h, "LISTBOX", "", WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32 | WS_HSCROLL, WS_EX_CLIENTEDGE, HISTORY);
-            send(item(HISTORY), LB_SETHORIZONTALEXTENT, px(600) as usize, 0);
             let b = ctl(h, "EDIT", "", (ES_MULTILINE | ES_READONLY) as u32, 0, BASES);
             send(b, WM_SETFONT, font("Consolas", 11) as usize, 1);
             for (i, k) in BASE.iter().chain(&MEMORY).enumerate() {
@@ -204,7 +235,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             let r = ctl(h, "EDIT", "", (ES_RIGHT | ES_READONLY) as u32, WS_EX_CLIENTEDGE, RESULT);
             send(r, WM_SETFONT, font("Segoe UI", 20) as usize, 1);
             fill_units();
-            menu(h, &[(t!("Режим", "Mode", tw: "模式", uk: "Режим", es: "Modo"), &[(10, t!("Обычный\tCtrl+1", "Standard\tCtrl+1", tw: "標準\tCtrl+1", uk: "Звичайний\tCtrl+1", es: "Estándar\tCtrl+1")), (11, t!("Инженерный\tCtrl+2", "Scientific\tCtrl+2", tw: "工程\tCtrl+2", uk: "Інженерний\tCtrl+2", es: "Científica\tCtrl+2")), (12, t!("Программист\tCtrl+3", "Programmer\tCtrl+3", tw: "程式設計師\tCtrl+3", uk: "Програміст\tCtrl+3", es: "Programador\tCtrl+3")), (13, t!("Конвертер\tCtrl+4", "Converter\tCtrl+4", tw: "單位轉換器\tCtrl+4", uk: "Конвертер\tCtrl+4", es: "Conversor\tCtrl+4"))])]);
+            menu(h, &[(t!("Режим", "Mode", tw: "模式", uk: "Режим", es: "Modo", de: "Modus"), &[(10, t!("Обычный\tCtrl+1", "Standard\tCtrl+1", tw: "標準\tCtrl+1", uk: "Звичайний\tCtrl+1", es: "Estándar\tCtrl+1", de: "Standard\tStrg+1")), (11, t!("Инженерный\tCtrl+2", "Scientific\tCtrl+2", tw: "工程\tCtrl+2", uk: "Інженерний\tCtrl+2", es: "Científica\tCtrl+2", de: "Wissenschaftlich\tStrg+2")), (12, t!("Программист\tCtrl+3", "Programmer\tCtrl+3", tw: "程式設計師\tCtrl+3", uk: "Програміст\tCtrl+3", es: "Programador\tCtrl+3", de: "Programmierer\tStrg+3")), (13, t!("Конвертер\tCtrl+4", "Converter\tCtrl+4", tw: "單位轉換器\tCtrl+4", uk: "Конвертер\tCtrl+4", es: "Conversor\tCtrl+4", de: "Umrechner\tStrg+4"))])]);
         }
         WM_SIZE => layout(h),
         WM_SETFOCUS => {

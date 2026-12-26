@@ -9,6 +9,7 @@ use windows_sys::Win32::{Graphics::Gdi::*, System::SystemInformation::GetTickCou
 mod backdrop;
 mod devices;
 mod frame;
+mod glass_look;
 mod thumb_rename;
 mod list_draw;
 mod groups;
@@ -50,6 +51,7 @@ pub use nav_pins::{HOME_ROW, nav_at, nav_hot, nav_pin_hot, nav_pin_zone, nav_ref
 pub(crate) use nav_pins::*;
 pub use drives::{command_row, MAPDRIVE, drive_rows, drive_text, nav_dirty, nav_init, nav_path};
 pub(crate) use backdrop::*;
+pub(crate) use glass_look::{body_px, body_weight, chrome_h, dialog_frame, field_bg, frosted, glass_tone, pick, row_glyph, search_pill, status_h, tabs_h, title_taken};
 pub(crate) use devices::*;
 pub(crate) use drives::*;
 pub use nav_layout::{layout_children};
@@ -62,8 +64,8 @@ pub use winrust_common::style::{pal, ui_face};
 // sunk surfaces: darker than the window on the dark styles, white on the light one
 // a background the user picked is used as is: darkened, a white one turned grey (#355)
 pub(crate) fn own_bg() -> bool { winrust_common::style::custom_colors().is_some_and(|c| c[0] != u32::MAX) }
-pub fn listbg() -> u32 { if own_bg() { pal().bg } else if winrust_common::style::style().light() { winrust_common::style::card() } else { mix(pal().bg, 0, 0.22) } }
-pub fn pill() -> u32 { if own_bg() { mix(pal().bg, pal().text, 0.06) } else if winrust_common::style::style().light() { mix(pal().bg, pal().text, 0.06) } else { mix(pal().bg, 0, 0.35) } }
+pub fn listbg() -> u32 { if frosted() || own_bg() { pal().bg } else if winrust_common::style::style().light() { winrust_common::style::card() } else { mix(pal().bg, 0, 0.22) } }
+pub fn pill() -> u32 { if frosted() { pal().hover } else if own_bg() { mix(pal().bg, pal().text, 0.06) } else if winrust_common::style::style().light() { mix(pal().bg, pal().text, 0.06) } else { mix(pal().bg, 0, 0.35) } }
 pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 88;
@@ -183,7 +185,7 @@ pub fn set_dpi(dpi: u32) {
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
 /// The gap between the navigation pane and the file list (and after the last column), in pixels.
-pub(crate) fn list_margin() -> i32 { sc(LIST_MARGIN) }
+pub(crate) fn list_margin() -> i32 { sc(if frosted() { 8 } else { LIST_MARGIN }) }
 /// The window's DPI scale factor (1.0 at 96 DPI).
 pub(crate) fn scale() -> f32 { SCALE.get() }
 
@@ -253,5 +255,5 @@ pub fn font(px: i32, weight: i32, face: &str) -> isize {
 }
 
 pub(super) fn font_px(height: i32, weight: i32, face: &str) -> isize {
-    unsafe { CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) as isize }
+    unsafe { CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, winrust_common::style::text_quality(), 0, w(face).as_ptr()) as isize }
 }

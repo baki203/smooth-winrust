@@ -1,7 +1,7 @@
 use std::ptr::null_mut;
 use winapi::shared::windef::{HBRUSH, HDC, HGDIOBJ, POINT, RECT};
 use winapi::um::{wingdi::*, winuser::*};
-use super::{Font, Fonts, R, Rgb, Theme};
+use super::{Font, Fonts, R, Rgb, Theme, glass};
 
 /// Контекст рисования: DC + масштаб + тема + шрифты.
 pub struct G<'a> {
@@ -41,6 +41,13 @@ impl<'a> G<'a> {
     }
 
     pub fn round(&self, r: R, radius: i32, fill: Option<Rgb>, border: Option<Rgb>) {
+        if glass() {
+            // pills and cards without a border; what was only a border gets the tone of a control
+            let c = match (fill, border) { (Some(c), Some(_)) if c == self.th.bg => self.th.panel, (Some(c), _) => c, _ => return };
+            let rc = windows_sys::Win32::Foundation::RECT { left: r.l, top: r.t, right: r.r, bottom: r.b };
+            let turn = if r.h() <= self.px(64.0) { r.h() } else { self.px(winrust_common::style::ROUND.card as f64) };
+            return unsafe { winrust_common::glass::draw::round(self.dc as _, rc, c.c(), turn) };
+        }
         let corner = if winrust_common::style::style().square() { 0 } else { radius };
         unsafe {
             let brush: HBRUSH = match fill {
@@ -70,7 +77,7 @@ impl<'a> G<'a> {
 
     /// Текст в прямоугольнике. `flags` — DT_*; по умолчанию слева, по центру по вертикали, с многоточием.
     pub fn text_in(&self, r: R, s: &str, f: Font, c: Rgb, flags: u32) {
-        if s.is_empty() {
+        if s.is_empty() || !self.sees(r) {
             return;
         }
         let w: Vec<u16> = s.encode_utf16().collect();
@@ -164,14 +171,18 @@ impl<'a> G<'a> {
 
     pub fn clip(&self, r: R) {
         unsafe {
-            let rgn = CreateRectRgn(r.l, r.t, r.r, r.b);
-            SelectClipRgn(self.dc, rgn);
-            DeleteObject(rgn as HGDIOBJ);
+            SaveDC(self.dc);
+            IntersectClipRect(self.dc, r.l, r.t, r.r, r.b);
         }
     }
 
     pub fn unclip(&self) {
-        unsafe { SelectClipRgn(self.dc, null_mut()) };
+        unsafe { RestoreDC(self.dc, -1) };
+    }
+
+    /// Whether any of `r` is inside the clip: the rest need not be drawn.
+    pub fn sees(&self, r: R) -> bool {
+        unsafe { RectVisible(self.dc, &r.rc()) != 0 }
     }
 
     /// Intersects `r` with the current DC clip region and restores the previous clip on return.

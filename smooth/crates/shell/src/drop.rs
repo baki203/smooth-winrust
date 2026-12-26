@@ -2,7 +2,7 @@
 use crate::win::{push, Ev};
 use smooth_platform::clipboard;
 use smooth_platform::util::hwnd;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -17,8 +17,8 @@ struct Target {
     win: isize,
     /// Whether there is anything we can keep in what is being dragged.
     good: Cell<bool>,
-    /// Draws the dragged picture under the pointer, as Explorer does.
-    helper: Option<IDropTargetHelper>,
+    /// Draws the dragged picture under the pointer, as Explorer does. Takes 1.7 MB, so it is there only for the length of a drag.
+    helper: RefCell<Option<IDropTargetHelper>>,
 }
 
 fn format(cf: CLIPBOARD_FORMAT) -> FORMATETC {
@@ -63,9 +63,11 @@ impl IDropTarget_Impl for Target_Impl {
             let ok = !crate::take::OURS.load(Relaxed) && d.as_ref().is_some_and(|d| [CF_HDROP, CF_UNICODETEXT].iter().any(|f| d.QueryGetData(&format(*f)).is_ok()));
             self.good.set(ok);
             *out = self.effect();
-            if let (Some(h), Some(d)) = (&self.helper, d.as_ref()) {
+            let helper = CoCreateInstance::<_, IDropTargetHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
+            if let (Some(h), Some(d)) = (&helper, d.as_ref()) {
                 let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, self.effect());
             }
+            self.helper.replace(helper);
         }
         if self.good.get() {
             push(Ev::Drag(self.win, Some(self.over(pt))));
@@ -75,7 +77,7 @@ impl IDropTarget_Impl for Target_Impl {
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
         unsafe {
             *out = self.effect();
-            if let Some(h) = &self.helper {
+            if let Some(h) = &*self.helper.borrow() {
                 let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, self.effect());
             }
         }
@@ -85,7 +87,7 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper.take() {
             unsafe {
                 let _ = h.DragLeave();
             }
@@ -97,8 +99,9 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
         unsafe { *out = self.effect() };
+        let helper = self.helper.take();
         if let Some(d) = d.as_ref().filter(|_| self.good.get()) {
-            if let Some(h) = &self.helper {
+            if let Some(h) = &helper {
                 unsafe {
                     let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, self.effect());
                 }
@@ -114,8 +117,7 @@ impl IDropTarget_Impl for Target_Impl {
 /// Let things be dropped on a window.
 pub fn accept(win: isize) {
     unsafe {
-        let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-        let t: IDropTarget = Target { win, good: Cell::new(false), helper }.into();
+        let t: IDropTarget = Target { win, good: Cell::new(false), helper: RefCell::new(None) }.into();
         let _ = RegisterDragDrop(hwnd(win), &t);
     }
 }

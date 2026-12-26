@@ -10,16 +10,14 @@ pub(super) struct Lay { pub(super) pill: RECT, pub(super) list: RECT, pub(super)
 
 pub(super) fn lay(w: i32, h: i32) -> Lay {
     let m = sc(12);
-    let pill = RECT { left: m, top: m, right: w - m, bottom: m + sc(34) };
-    Lay { pill, list: RECT { left: sc(6), top: pill.bottom + sc(10), right: w - sc(6), bottom: h - sc(58) }, link: RECT { left: sc(6), top: h - sc(50), right: w - sc(6), bottom: h - sc(8) }, row: sc(40) }
+    let pill = RECT { left: m, top: m, right: w - m, bottom: m + ui::pick(34, 40) };
+    Lay { pill, list: RECT { left: sc(6), top: pill.bottom + sc(10), right: w - sc(6), bottom: h - sc(58) }, link: RECT { left: sc(6), top: h - sc(50), right: w - sc(6), bottom: h - sc(8) }, row: ui::pick(40, 44) }
 }
 
 pub(super) fn visible(l: &Lay) -> usize { ((l.list.bottom - l.list.top) / l.row).max(1) as usize }
 
 pub(super) unsafe fn client(h: HWND) -> RECT {
-    let mut r: RECT = std::mem::zeroed();
-    GetClientRect(h, &mut r);
-    r
+    winrust_common::glass::frame::content(h)
 }
 
 pub(super) fn vis_of(h: HWND) -> usize { let r = unsafe { client(h) }; visible(&lay(r.right, r.bottom)) }
@@ -58,7 +56,7 @@ unsafe fn draw(dc: HDC, cr: RECT, c: &mut Ch) {
         let shade = if i == c.sel { Some(pal().active) } else if c.hot == i as i32 { Some(pal().hover) } else { None };
         let box_ = RECT { left: r.left + sc(4), top: r.top + sc(2), right: r.right - sc(4), bottom: r.bottom - sc(2) };
         if let Some(s) = shade { ui::fill(dc, box_, s, sc(8)); }
-        if i == c.sel { ui::fill(dc, RECT { left: box_.left, top: box_.top + sc(10), right: box_.left + sc(3), bottom: box_.bottom - sc(10) }, pal().accent, sc(3)); }
+        if i == c.sel && !ui::frosted() { ui::fill(dc, RECT { left: box_.left, top: box_.top + sc(10), right: box_.left + sc(3), bottom: box_.bottom - sc(10) }, pal().accent, sc(3)); }
         let bmp = *c.icons.entry(app.name.clone()).or_insert_with(|| app.icon.as_ref().map_or(ptr::null_mut(), |(f, ix)| icon_bitmap(f, *ix)));
         let slot = RECT { left: r.left + sc(14), top: r.top, right: r.left + sc(40), bottom: r.bottom };
         if bmp.is_null() {
@@ -85,15 +83,14 @@ unsafe fn draw(dc: HDC, cr: RECT, c: &mut Ch) {
 }
 
 pub(super) unsafe fn paint(h: HWND) {
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let wdc = BeginPaint(h, &mut ps);
-    let cr = client(h);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
-    let old = SelectObject(dc, bmp);
-    CH.with_borrow_mut(|c| if let Some(c) = c { draw(dc, cr, c); });
-    BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    EndPaint(h, &ps);
+    winrust_common::glass::child::paint(h, |wdc| {
+        let cr = client(h);
+        let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
+        let old = SelectObject(dc, bmp);
+        CH.with_borrow_mut(|c| if let Some(c) = c { draw(dc, cr, c); });
+        BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+    });
 }

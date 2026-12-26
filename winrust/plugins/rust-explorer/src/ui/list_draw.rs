@@ -88,6 +88,7 @@ pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isiz
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
+    if winrust_common::glass::child::only_asks(list, cd.nmcd.hdc) { return CDRF_DODEFAULT as isize; }
     let (drives, thumbs, grouped_icons) = ST.with(|c| c.try_borrow().map_or((false, true, false), |s| (this_pc(&s.dir) && !searching(), s.thumbs, s.grouped_icons && s.glist == list)));
     if grouped_icons { return grouped_icons_draw(lp); } // the system list's date headings, repainted like the details ones
     if thumbs && !drives {
@@ -121,11 +122,11 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let mut x = 0;
             for k in 0..4 {
                 x += SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32;
-                if x > 1 && x <= cr.right { fill(dc, rc(x - 1, top, x, cr.bottom), pal().line, 0); }
+                if x > 1 && x <= cr.right && !frosted() { fill(dc, rc(x - 1, top, x, cr.bottom), pal().line, 0); }
             }
             if n == 0 {
                 // an empty folder says so instead of showing a blank list
-                let (f_big, f_txt) = (font(40, 400, winrust_common::style::icon_face()) as HFONT, font(14, 400, ui_face()) as HFONT);
+                let (f_big, f_txt) = (font(40, 400, winrust_common::style::icon_face()) as HFONT, font(if frosted() { 15 } else { 14 }, 400, ui_face()) as HFONT);
                 SetBkMode(dc, TRANSPARENT as i32);
                 let mid = cr.bottom / 3;
                 let of = SelectObject(dc, f_big);
@@ -152,6 +153,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
         }
         CDDS_ITEMPREPAINT => {
             let i = cd.nmcd.dwItemSpec;
+            let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+            SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
+            if RectVisible(dc, &rc(0, r.top, cr.right, r.bottom)) == 0 { return CDRF_SKIPDEFAULT as isize; } // a strip of the picture: the other rows are asked for too
             let row = ST.with(|c| {
                 let st = c.try_borrow().ok()?;
                 let r = st.rows.get(i)?;
@@ -163,8 +167,6 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 icon = icon_soon(GetParent(list), &dir, i, &fname, fdir);
             }
             let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| st.dir.join(&name))) };
-            let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
-            SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
             let right = columns_right(cr.right);
             let row_r = rc(0, r.top, cr.right, r.bottom);
             let b = CreateSolidBrush(listbg());
@@ -180,8 +182,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let hot = ROWHOT.get() == i as isize;
             let focus = GetFocus() == list;
             let spacing = compact::cur();
-            let pill = rc(sc(CARD_X), r.top + sc(spacing.card_top), right - sc(CARD_X), r.bottom - sc(spacing.card_bottom));
+            let glass = frosted();
+            let pill = rc(sc(if glass { 8 } else { CARD_X }), r.top + sc(spacing.card_top), right - sc(if glass { 8 } else { CARD_X }), r.bottom - sc(spacing.card_bottom));
             let bg = match (sel, focus) {
+                (true, true) if glass => pal().active,
+                (true, false) if glass => mix(pal().hover, pal().active, 0.4),
+                _ if glass && hot => pal().hover,
                 (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
                 (true, false) => mix(listbg(), pal().text, 0.10),
                 _ if hot => mix(listbg(), pal().text, 0.055),
@@ -192,15 +198,24 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 fill(dc, pill, mix(listbg(), pal().accent, 0.55), sc(10));
                 fill(dc, rc(pill.left + 1, pill.top + 1, pill.right - 1, pill.bottom - 1), bg, sc(10) - 2);
             } else if bg != listbg() { fill(dc, pill, bg, sc(10)); }
-            if sel { fill(dc, rc(pill.left, pill.top + sc(8), pill.left + sc(3), pill.bottom - sc(8)), if focus { pal().accent } else { pal().dim }, sc(3)); }
+            if sel && !glass { fill(dc, rc(pill.left, pill.top + sc(8), pill.left + sc(3), pill.bottom - sc(8)), if focus { pal().accent } else { pal().dim }, sc(3)); }
             // columns from the header widths (left of the row = minus the horizontal scroll)
             let cw: Vec<i32> = (0..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
             let x: Vec<i32> = (0..4).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
             let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
             let (mut iw, mut ih) = (0, 0);
             ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
-            if icon >= 0 && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
-            else if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
+            // on glass a line icon says what the row is; a program shows its own
+            let glyph = if glass && !drives { row_glyph(&name, is_dir) } else if glass { Some(("\u{EDA2}", pal().text)) } else { None };
+            if let Some((g, ink)) = glyph {
+                let old = SelectObject(dc, kept_font(20, 400, winrust_common::style::icon_face()) as HFONT);
+                SetBkMode(dc, TRANSPARENT as i32);
+                text(dc, g, rc(x[0] + sc(16), pill.top, x[0] + sc(36), pill.bottom), if clip == clipcue::CUT { mix(ink, listbg(), 0.5) } else { ink }, DT_CENTER);
+                SelectObject(dc, old);
+            }
+            else if icon >= 0 && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
+            else if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16) + if glass { (sc(20) - iw) / 2 } else { 0 }, (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
+            if glass { iw = sc(20); }
             let (f_name, f_det) = list_fonts();
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
@@ -227,7 +242,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &kind, rc(x[2] + sc(10), pill.top, x[3] - sc(8), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
-                text(dc, &capacity, rc(x[3] + sc(10), pill.top, x[3] + cw[3] - sc(14), pill.bottom), dim, DT_LEFT);
+                text(dc, &capacity, rc(x[3] + sc(10), pill.top, x[3] + cw[3] - sc(if glass { 24 } else { 14 }), pill.bottom), dim, if glass { DT_RIGHT } else { DT_LEFT });
             }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize

@@ -22,11 +22,14 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
             FillRect(wp as _, &r,v.surface);
             return 1;
         }
+        WM_PAINT if winrust_common::glass::frame::top(h)!=0 => { glass::paint(h,v); return 0; }
+        WM_CTLCOLOREDIT if winrust_common::glass::frame::top(h)!=0 => return glass::field(wp as _) as _,
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             SetTextColor(wp as _, if GetDlgCtrlID(lp as _) == STATUS { pal().dim } else { pal().text });
             SetBkColor(wp as _, pal().bg);
             return v.surface as _;
         }
+        WM_DRAWITEM if lp != 0 && winrust_common::glass::frame::top(h)!=0 => { glass::item(v, &*(lp as *const DRAWITEMSTRUCT)); return 1; }
         WM_DRAWITEM if lp != 0 => { paint::draw(v, &*(lp as *const DRAWITEMSTRUCT)); return 1; }
         WM_GETMINMAXINFO if lp != 0 => {
             (* (lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x:v.px(640), y:v.px(420) };
@@ -38,6 +41,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
 }
 
 pub(crate) unsafe fn layout(h: HWND,v: &View) {
+    if glass::layout(h,v) { return; }
     let mut r = RECT::default();
     GetClientRect(h,&mut r);
     let (width,height)=(r.right*96/v.dpi,r.bottom*96/v.dpi);
@@ -69,20 +73,21 @@ pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     let button = WS_TABSTOP | BS_OWNERDRAW as u32;
     add(BACK,"BUTTON","←",button);
     add(UP,"BUTTON","↑",button);
-    let edit = WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL as u32;
-    let search=t!("Поиск","Search",ja:"検索",pt:"Pesquisar",zh:"搜索", es: "Buscar",tw:"搜尋", uk: "Пошук");
-    let filename=t!("Имя файла","File name",ja:"ファイル名",pt:"Nome do arquivo",zh:"文件名", es: "Nombre de archivo",tw:"檔案名稱", uk: "Ім'я файлу");
+    let border = if winrust_common::style::frosted() { 0 } else { WS_BORDER };
+    let edit = WS_TABSTOP|border|ES_AUTOHSCROLL as u32;
+    let search=t!("Поиск","Search",ja:"検索",pt:"Pesquisar",zh:"搜索", es: "Buscar", de: "Suchen",tw:"搜尋", uk: "Пошук");
+    let filename=t!("Имя файла","File name",ja:"ファイル名",pt:"Nome do arquivo",zh:"文件名", es: "Nombre de archivo", de: "Dateiname",tw:"檔案名稱", uk: "Ім'я файлу");
     add(LOCATION,"EDIT","",edit);
     let query = add(QUERY,"EDIT","",edit);
     SendMessageW(query,EM_SETCUEBANNER,1,w(search).as_ptr() as _);
     for (i,label) in [
-        t!("Главная","Home",ja:"ホーム",pt:"Início",zh:"主页", es: "Inicio",tw:"首頁", uk: "Головна"),
+        t!("Главная","Home",ja:"ホーム",pt:"Início",zh:"主页", es: "Inicio", de: "Start",tw:"首頁", uk: "Головна"),
         t!("Рабочий стол","Desktop",ja:"デスクトップ",pt:"Área de trabalho",zh:"桌面", es: "Escritorio",tw:"桌面", uk: "Робочий стіл"),
         t!("Загрузки","Downloads",ja:"ダウンロード",pt:"Downloads",zh:"下载", es: "Descargas",tw:"下載", uk: "Завантаження"),
-        t!("Документы","Documents",ja:"ドキュメント",pt:"Documentos",zh:"文档", es: "Documentos",tw:"文件", uk: "Документи"),
-        t!("Изображения","Pictures",ja:"画像",pt:"Imagens",zh:"图片", es: "Imágenes",tw:"圖片", uk: "Зображення"),
+        t!("Документы","Documents",ja:"ドキュメント",pt:"Documentos",zh:"文档", es: "Documentos", de: "Dokumente",tw:"文件", uk: "Документи"),
+        t!("Изображения","Pictures",ja:"画像",pt:"Imagens",zh:"图片", es: "Imágenes", de: "Bilder",tw:"圖片", uk: "Зображення"),
     ].into_iter().enumerate() { add(PLACE+i as i32,"BUTTON",label,button); }
-    let list=add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|WS_BORDER|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY) as u32);
+    let list=add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|border|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY) as u32);
     SendMessageW(list,LB_SETITEMHEIGHT,0,v.px(30) as _);
     add(STATUS,"STATIC","",0);
     let name=add(NAME,"EDIT","",edit);
@@ -90,15 +95,16 @@ pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
     let types=add(TYPES,"COMBOBOX","",WS_VSCROLL|WS_TABSTOP|CBS_DROPDOWNLIST as u32);
     for &(label,_) in filters { SendMessageW(types,CB_ADDSTRING,0,w(label).as_ptr() as _); }
     SendMessageW(types,CB_SETCURSEL,0,0);
-    add(IDOK,"BUTTON",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir",tw:"開啟", uk: "Відкрити"),button);
-    add(IDCANCEL,"BUTTON",t!("Отмена","Cancel",ja:"キャンセル",pt:"Cancelar",zh:"取消", es: "Cancelar",tw:"取消", uk: "Скасувати"),button);
-    add(NATIVE,"BUTTON",t!("Диалог Windows","Windows dialog",ja:"Windows ダイアログ",pt:"Diálogo do Windows",zh:"Windows 对话框", es: "Diálogo de Windows",tw:"Windows 對話方塊", uk: "Діалог Windows"),button);
+    add(IDOK,"BUTTON",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir", de: "Öffnen",tw:"開啟", uk: "Відкрити"),button);
+    add(IDCANCEL,"BUTTON",t!("Отмена","Cancel",ja:"キャンセル",pt:"Cancelar",zh:"取消", es: "Cancelar", de: "Abbrechen",tw:"取消", uk: "Скасувати"),button);
+    add(NATIVE,"BUTTON",t!("Диалог Windows","Windows dialog",ja:"Windows ダイアログ",pt:"Diálogo do Windows",zh:"Windows 对话框", es: "Diálogo de Windows", de: "Windows-Dialog",tw:"Windows 對話方塊", uk: "Діалог Windows"),button);
     for id in [NAME,QUERY,LOCATION] {
         SendDlgItemMessageW(h,id,EM_SETMARGINS,(EC_LEFTMARGIN|EC_RIGHTMARGIN) as usize,(v.px(7)*0x10001) as _);
     }
     if !style().light() {
         for id in [LIST, TYPES] { SetWindowTheme(GetDlgItem(h,id),windows_sys::core::w!("DarkMode_Explorer"),null()); }
     }
+    glass::controls(h,v);
     layout(h,v);
     ok
 }
@@ -156,7 +162,8 @@ pub(crate) unsafe fn refresh(h: HWND,v:&View,filters:&[(&str,&str)]) {
     SendMessageW(list,LB_SETCURSEL,usize::MAX,0);
     SendMessageW(list,LB_SETCOUNT,count,0);
     InvalidateRect(list,null(),1);
-    SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目", es: "Elementos",tw:"項目", uk: "Елементи"))).as_ptr());
+    SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目", es: "Elementos", de: "Elemente",tw:"項目", uk: "Елементи"))).as_ptr());
+    glass::status_changed(h);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

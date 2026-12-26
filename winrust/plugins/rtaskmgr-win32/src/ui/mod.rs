@@ -8,6 +8,16 @@ pub use canvas::G;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
+/// Выбран стиль «Стекло».
+pub fn glass() -> bool {
+    winrust_common::style::frosted()
+}
+
+impl From<u32> for Rgb {
+    /// Из COLORREF.
+    fn from(c: u32) -> Rgb { Rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8) }
+}
+
 impl Rgb {
     pub fn c(self) -> u32 {
         self.0 as u32 | (self.1 as u32) << 8 | (self.2 as u32) << 16
@@ -60,8 +70,27 @@ fn win98_theme() -> Theme {
     }
 }
 
-/// What the window wears: the WinRust Windows 98 style overrides the light / dark choice.
+/// Glass: every colour comes from the chosen look.
+fn glass_theme() -> Theme {
+    use winrust_common::style;
+    let p = style::pal();
+    let (bg, state) = (Rgb::from(p.bg), |i| Rgb::from(style::state(i, p.text)));
+    Theme {
+        dark: !style::style().light(), bg, nav: bg, panel: p.hover.into(), text: p.text.into(), dim: p.dim.into(), border: p.line.into(),
+        sel: p.active.into(), hover: p.hover.into(), accent: style::main_button().0.into(), heat0: bg, heat1: bg, warn: state(0), bad: state(2),
+    }
+}
+
+impl Theme {
+    /// Текст на цвете `accent`.
+    pub fn on_accent(&self) -> Rgb {
+        if glass() { winrust_common::style::main_button().1.into() } else if self.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }
+    }
+}
+
+/// What the window wears: the WinRust Windows 98 and Glass styles override the light / dark choice.
 pub fn current_theme(dark: bool) -> Theme {
+    if glass() { return glass_theme(); }
     if winrust_common::style::style() == winrust_common::style::Style::Win98 { win98_theme() } else { theme(dark) }
 }
 
@@ -145,12 +174,13 @@ pub enum Font {
 }
 
 pub struct Fonts {
-    f: [HFONT; 8],
+    f: std::cell::Cell<[HFONT; 8]>,
+    glass: std::cell::Cell<bool>,
 }
 
 fn mk(face: &str, px: i32, weight: i32) -> HFONT {
     let w: Vec<u16> = face.encode_utf16().chain(Some(0)).collect();
-    unsafe { CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, w.as_ptr()) }
+    unsafe { CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, winrust_common::style::text_quality(), 0, w.as_ptr()) }
 }
 
 /// Есть ли в системе шрифт значков Windows 11.
@@ -159,30 +189,31 @@ fn icon_face() -> &'static str {
     winrust_common::style::icon_face()
 }
 
+/// Размер и насыщенность каждого `Font` (логические px).
+fn faces(s: f64) -> [HFONT; 8] {
+    let sizes = if glass() { [(15.0, 400), (15.0, 400), (15.0, 600), (16.0, 600), (20.0, 600), (28.0, 600), (16.0, 400), (10.0, 400)] } else { [(13.0, 400), (12.0, 400), (13.0, 600), (22.0, 600), (20.0, 400), (30.0, 300), (16.0, 400), (13.0, 400)] };
+    let face = if glass() { winrust_common::style::ui_face() } else { winrust_common::style::sans_face() };
+    std::array::from_fn(|i| mk(if i < 6 { face } else { icon_face() }, (sizes[i].0 * s).round() as i32, sizes[i].1))
+}
+
 impl Fonts {
     pub fn new(s: f64) -> Fonts {
-        let p = |x: f64| (x * s).round() as i32;
-        Fonts {
-            f: [
-                mk(winrust_common::style::sans_face(), p(13.0), 400),
-                mk(winrust_common::style::sans_face(), p(12.0), 400),
-                mk(winrust_common::style::sans_face(), p(13.0), 600),
-                mk(winrust_common::style::sans_face(), p(22.0), 600),
-                mk(winrust_common::style::sans_face(), p(20.0), 400),
-                mk(winrust_common::style::sans_face(), p(30.0), 300),
-                mk(icon_face(), p(16.0), 400),
-                mk(icon_face(), p(13.0), 400),
-            ],
+        Fonts { f: std::cell::Cell::new(faces(s)), glass: std::cell::Cell::new(glass()) }
+    }
+    /// После смены стиля: у «Стекла» другие размеры. Возвращает шрифт для полей ввода.
+    pub fn refresh(&self, s: f64) {
+        if self.glass.replace(glass()) != glass() {
+            for f in self.f.replace(faces(s)) { unsafe { DeleteObject(f as HGDIOBJ) }; }
         }
     }
     pub fn get(&self, f: Font) -> HFONT {
-        self.f[f as usize]
+        self.f.get()[f as usize]
     }
 }
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for f in self.f {
+        for f in self.f.get() {
             unsafe { DeleteObject(f as HGDIOBJ) };
         }
     }

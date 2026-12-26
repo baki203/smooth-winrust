@@ -1,7 +1,6 @@
 //! The right-click menu of a device: the commands of the Action menu that fit it.
 use super::{ctl_h, selected_dev};
 use crate::gui::*;
-use std::ptr::null;
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 
 /// Command ids of the Action menu; 0 = separator.
@@ -50,11 +49,10 @@ pub(super) fn open(h: HWND, lp: LPARAM) {
             let mut it: MENUITEMINFOW = std::mem::zeroed();
             it.cbSize = size_of::<MENUITEMINFOW>() as u32;
             it.fMask = MIIM_DATA;
-            GetMenuItemInfoW(GetMenu(h), id as u32, 0, &mut it);
+            GetMenuItemInfoW(bar::menu_of(h), id as u32, 0, &mut it);
             AppendMenuW(m, MF_OWNERDRAW, id, it.dwItemData as *const u16);
         }
-        crate::theme::menu_bg(m);
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, null());
+        let cmd = crate::theme::popup(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, h);
         DestroyMenu(m);
         if cmd != 0 {
             send(h, WM_COMMAND, cmd as usize, 0);

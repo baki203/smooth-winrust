@@ -53,16 +53,20 @@ pub(crate) fn rescan(hwnd: HWND, drive: char) {
 
 /// A dark caption on the dark styles (#301).
 pub(crate) unsafe fn title_bar(hwnd: HWND) {
+    if winrust_common::style::frosted() { return; } // `glass::frame` does it
     let dark = !winrust_common::style::style().light() as i32;
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const _ as _, 4) };
 }
 
 unsafe fn paint(hwnd: HWND) {
+    // on glass `dc` is a picture that gets its opacity afterwards, elsewhere the window itself
+    unsafe { winrust_common::glass::child::paint(hwnd, |dc| map(hwnd, dc)) };
+}
+
+unsafe fn map(hwnd: HWND, dc: HDC) {
     unsafe {
-        let mut ps: PAINTSTRUCT = std::mem::zeroed();
-        let dc = BeginPaint(hwnd, &mut ps);
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
+        let frosted = winrust_common::style::frosted();
+        let rc = winrust_common::glass::frame::content(hwnd);
         let (w, h) = (rc.right, rc.bottom);
         let mem = CreateCompatibleDC(dc);
         let bmp = CreateCompatibleBitmap(dc, w, h);
@@ -92,7 +96,7 @@ unsafe fn paint(hwnd: HWND) {
                 head = path_of(&t.recs, a.cur, a.drive).0;
                 let view = a.page.get_or_insert_with(|| page(t, a.cur, a.offset));
                 let label = other(view.count);
-                let pad = 8.0 * k;
+                let pad = if frosted { 16.0 } else { 8.0 } * k;
                 for (id, r) in squarify(&view.items, (pad, top as f64, w as f64 - 2.0 * pad, (h - top - bot) as f64 - pad)) {
                     a.cells.push((RECT { left: r[0] as i32, top: r[1] as i32, right: r[2] as i32, bottom: r[3] as i32 }, id));
                 }
@@ -107,14 +111,19 @@ unsafe fn paint(hwnd: HWND) {
                         (&rec.name, t.tot[id], color(&rec.name, rec.dir))
                     };
                     let inner = RECT { left: c.left + 1, top: c.top + 1, right: c.right - 1, bottom: c.bottom - 1 };
-                    fill(&inner, tint);
-                    if a.hot == Some(n) {
+                    let inner = if frosted { RECT { left: c.left + 2, top: c.top + 2, right: c.right - 2, bottom: c.bottom - 2 } } else { inner };
+                    if frosted {
+                        winrust_common::glass::draw::round(mem, inner, if a.hot == Some(n) { winrust_common::style::mix(tint, 0xFF_FFFF, 0.25) } else { tint }, (10.0 * k) as i32);
+                    } else {
+                        fill(&inner, tint);
+                    }
+                    if a.hot == Some(n) && !frosted {
                         let b = CreateSolidBrush(rgb(255, 255, 255));
                         FrameRect(mem, &inner, b);
                         DeleteObject(b as _);
                     }
                     if inner.right - inner.left > (70.0 * k) as i32 && inner.bottom - inner.top > (34.0 * k) as i32 {
-                        let r = RECT { left: inner.left + 6, top: inner.top + 4, right: inner.right - 4, bottom: inner.bottom - 2 };
+                        let r = RECT { left: inner.left + if frosted { 12 } else { 6 }, top: inner.top + if frosted { 8 } else { 4 }, right: inner.right - 4, bottom: inner.bottom - 2 };
                         text(&format!("{}\n{}", name, human(size)), r, rgb(255, 255, 255), DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
                     }
                 }
@@ -134,31 +143,30 @@ unsafe fn paint(hwnd: HWND) {
                     footer_hint(get(Action::DiskUp), get(Action::DiskNextDrive), get(Action::DiskRefresh))
                 });
             }
-            text(&head, RECT { left: (12.0 * k) as i32, top: 0, right: w - 12, bottom: top }, pal.accent, one);
-            text(&foot, RECT { left: (12.0 * k) as i32, top: h - bot, right: w - 12, bottom: h }, pal.dim, one);
+            text(&head, RECT { left: (if frosted { 24.0 } else { 12.0 } * k) as i32, top: 0, right: w - 12, bottom: top }, if frosted { pal.text } else { pal.accent }, one);
+            text(&foot, RECT { left: (if frosted { 24.0 } else { 12.0 } * k) as i32, top: h - bot, right: w - 12, bottom: h }, pal.dim, one);
         });
         BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp as _);
         DeleteDC(mem);
-        EndPaint(hwnd, &ps);
     }
 }
 
 pub(crate) fn footer_hint(up: winrust_common::shortcuts::Shortcut, drive: winrust_common::shortcuts::Shortcut, refresh: winrust_common::shortcuts::Shortcut) -> String {
     let mut parts = vec![
-        t!("Щелчок: открыть папку / показать файл    Ctrl+щелчок: открыть в проводнике", "Click: open folder / show file    Ctrl+click: reveal in Explorer", ja: "クリック: フォルダーを開く / ファイルを表示    Ctrl+クリック: エクスプローラーで開く", pt: "Clique: abrir pasta / mostrar arquivo    Ctrl+clique: abrir no Explorer", zh: "单击：打开文件夹 / 定位文件    Ctrl+单击：在资源管理器中定位", es: "Clic: abrir carpeta / mostrar archivo    Ctrl+clic: mostrar en el Explorador", fr: "Clic\u{00A0}: ouvrir le dossier / afficher le fichier    Ctrl+clic\u{00A0}: afficher dans l’Explorateur", tw: "按一下：開啟資料夾／顯示檔案    Ctrl+按一下：在檔案總管中顯示", uk: "Клік: відкрити теку / показати файл    Ctrl+клік: показати в Провіднику").to_string(),
+        t!("Щелчок: открыть папку / показать файл    Ctrl+щелчок: открыть в проводнике", "Click: open folder / show file    Ctrl+click: reveal in Explorer", ja: "クリック: フォルダーを開く / ファイルを表示    Ctrl+クリック: エクスプローラーで開く", pt: "Clique: abrir pasta / mostrar arquivo    Ctrl+clique: abrir no Explorer", zh: "单击：打开文件夹 / 定位文件    Ctrl+单击：在资源管理器中定位", es: "Clic: abrir carpeta / mostrar archivo    Ctrl+clic: mostrar en el Explorador", de: "Klick: Ordner öffnen / Datei zeigen    Strg+Klick: im Explorer zeigen", fr: "Clic\u{00A0}: ouvrir le dossier / afficher le fichier    Ctrl+clic\u{00A0}: afficher dans l’Explorateur", tw: "按一下：開啟資料夾／顯示檔案    Ctrl+按一下：在檔案總管中顯示", uk: "Клік: відкрити теку / показати файл    Ctrl+клік: показати в Провіднику").to_string(),
         if up.is_none() {
-            t!("ПКМ: вверх", "Right click: up", ja: "右クリック: 上へ", pt: "Botão direito: subir", zh: "右键：上一层", es: "Clic derecho: subir", fr: "Clic droit\u{00A0}: remonter", tw: "右鍵：上一層", uk: "ПКМ: угору").into()
+            t!("ПКМ: вверх", "Right click: up", ja: "右クリック: 上へ", pt: "Botão direito: subir", zh: "右键：上一层", es: "Clic derecho: subir", de: "Rechtsklick: nach oben", fr: "Clic droit\u{00A0}: remonter", tw: "右鍵：上一層", uk: "ПКМ: угору").into()
         } else {
-            tf!("ПКМ, {}: вверх", "Right click, {}: up", ja: "右クリック、{}: 上へ", pt: "Botão direito, {}: subir", zh: "右键、{}：上一层", es: "Clic derecho, {}: subir", fr: "Clic droit, {}\u{00A0}: remonter", tw: "右鍵、{}：上一層", uk: "ПКМ, {}: угору", up.format())
+            tf!("ПКМ, {}: вверх", "Right click, {}: up", ja: "右クリック、{}: 上へ", pt: "Botão direito, {}: subir", zh: "右键、{}：上一层", es: "Clic derecho, {}: subir", de: "Rechtsklick, {}: nach oben", fr: "Clic droit, {}\u{00A0}: remonter", tw: "右鍵、{}：上一層", uk: "ПКМ, {}: угору", up.format())
         },
     ];
     if !drive.is_none() {
-        parts.push(tf!("{}: диск", "{}: drive", ja: "{}: ドライブ", pt: "{}: unidade", zh: "{}：磁盘", es: "{}: unidad", fr: "{}\u{00A0}: lecteur", tw: "{}：磁碟機", uk: "{}: диск", drive.format()));
+        parts.push(tf!("{}: диск", "{}: drive", ja: "{}: ドライブ", pt: "{}: unidade", zh: "{}：磁盘", es: "{}: unidad", de: "{}: Laufwerk", fr: "{}\u{00A0}: lecteur", tw: "{}：磁碟機", uk: "{}: диск", drive.format()));
     }
     if !refresh.is_none() {
-        parts.push(tf!("{}: обновить", "{}: rescan", ja: "{}: 再スキャン", pt: "{}: examinar", zh: "{}：重新扫描", es: "{}: volver a analizar", fr: "{}\u{00A0}: réanalyser", tw: "{}：重新掃描", uk: "{}: оновити", refresh.format()));
+        parts.push(tf!("{}: обновить", "{}: rescan", ja: "{}: 再スキャン", pt: "{}: examinar", zh: "{}：重新扫描", es: "{}: volver a analizar", de: "{}: neu einlesen", fr: "{}\u{00A0}: réanalyser", tw: "{}：重新掃描", uk: "{}: оновити", refresh.format()));
     }
     parts.join("    ")
 }
@@ -180,7 +188,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         match msg {
             WM_CREATE => {
                 let dpi = GetDpiForSystem() as i32;
-                let f = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
+                let f = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, winrust_common::style::text_quality(), 0, wide(winrust_common::style::sans_face()).as_ptr());
                 APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
                 0
             }
@@ -205,10 +213,9 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_MOUSEMOVE => {
-                let mut rc: RECT = std::mem::zeroed();
-                GetClientRect(hwnd, &mut rc);
+                let (rc, down) = (winrust_common::glass::frame::content(hwnd), winrust_common::glass::frame::shift(hwnd));
                 for r in APP.with_borrow_mut(|a| a.hover(lp, rc)) {
-                    InvalidateRect(hwnd, &r, 0);
+                    InvalidateRect(hwnd, &RECT { top: r.top + down, bottom: r.bottom + down, ..r }, 0);
                 }
                 0
             }

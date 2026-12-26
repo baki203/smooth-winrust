@@ -3,14 +3,12 @@
 use super::{HOVER, SNAP, Snap};
 use super::panel::Action;
 use crate::*;
-use std::mem::zeroed;
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Gdi::{
-        BeginPaint, DeleteObject, EndPaint, HDC, HFONT, PAINTSTRUCT, SelectObject, SetBkMode,
+        DeleteObject, HDC, HFONT, SelectObject, SetBkMode,
         DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, TRANSPARENT,
     },
-    UI::WindowsAndMessaging::GetClientRect,
 };
 
 pub(super) struct Lay { pause: RECT, cancel: RECT }
@@ -19,16 +17,15 @@ pub(super) struct Lay { pause: RECT, cancel: RECT }
 /// (in particular a long "current file" name) never run under them.
 pub(super) fn lay(w: i32, h: i32) -> Lay {
     let pad = ui::sc(24);
-    let (bw, bh) = (ui::sc(92), ui::sc(32));
-    let bottom = h - ui::sc(12);
+    let (bw, bh) = (ui::pick(92, 120), ui::pick(32, 40));
+    let bottom = h - ui::pick(12, 24);
     let cancel = RECT { left: w - pad - bw, top: bottom - bh, right: w - pad, bottom };
     let pause = RECT { left: cancel.left - ui::sc(8) - bw, top: cancel.top, right: cancel.left - ui::sc(8), bottom: cancel.bottom };
     Lay { pause, cancel }
 }
 
 pub(super) unsafe fn hit(hw: HWND, x: i32, y: i32) -> Action {
-    let mut rc: RECT = zeroed();
-    GetClientRect(hw, &mut rc);
+    let rc = winrust_common::glass::frame::content(hw);
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     SNAP.with_borrow(|s| {
         let Some(s) = s.as_ref() else { return Action::None };
@@ -72,8 +69,10 @@ fn pause_label(paused: bool) -> &'static str {
 
 pub(super) unsafe fn draw_button(dc: HDC, r: RECT, label: &str, primary: bool, hot: bool) {
     let p = ui::pal();
-    let bg = if primary {
-        if hot { winrust_common::style::mix(p.accent, p.text, 0.15) } else { p.accent }
+    let (main, main_ink) = winrust_common::style::main_button();
+    let glass = ui::frosted();
+    let bg = if glass && !primary { if hot { p.active } else { p.hover } } else if primary {
+        if hot { winrust_common::style::mix(main, if glass { main_ink } else { p.text }, if glass { 0.08 } else { 0.15 }) } else { main }
     } else if hot {
         winrust_common::style::mix(p.bg, p.text, 0.14)
     } else {
@@ -82,26 +81,23 @@ pub(super) unsafe fn draw_button(dc: HDC, r: RECT, label: &str, primary: bool, h
     ui::fill(dc, r, bg, ui::sc(16));
     let f = ui::font(14, 400, ui::ui_face()) as HFONT;
     let old = SelectObject(dc, f);
-    let fg = if primary { winrust_common::style::rgb(255, 255, 255) } else { p.text };
+    let fg = if primary && glass { main_ink } else if primary { winrust_common::style::rgb(255, 255, 255) } else { p.text };
     ui::text(dc, label, r, fg, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
     SelectObject(dc, old);
     DeleteObject(f as _);
 }
 
-pub(super) unsafe fn paint(hw: HWND) {
-    let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(hw, &mut ps);
-    let mut rc: RECT = zeroed();
-    GetClientRect(hw, &mut rc);
+pub(super) unsafe fn paint(hw: HWND, dc: HDC) {
+    let rc = winrust_common::glass::frame::content(hw);
     let p = ui::pal();
     ui::fill(dc, rc, p.bg, 0);
-    let (f_head, f_body, f_small) = (ui::font(17, 600, ui::ui_face()) as HFONT, ui::font(13, 400, ui::ui_face()) as HFONT, ui::font(12, 400, ui::ui_face()) as HFONT);
+    let (f_head, f_body, f_small) = (ui::font(17, 600, ui::ui_face()) as HFONT, ui::font(ui::body_px(), 400, ui::ui_face()) as HFONT, ui::font(if ui::frosted() { 15 } else { 12 }, 400, ui::ui_face()) as HFONT);
     let snap = SNAP.with_borrow(|s| s.clone()).unwrap_or(Snap {
         what: t!("Выполнение операции", "Working…", ja: "処理中…", pt: "Trabalhando…", zh: "正在执行操作…", es: "Trabajando…", de: "Arbeiten…", fr: "Opération en cours…", tr: "Çalışılıyor…", tw: "正在執行操作…", uk: "Виконується…").to_string(),
         current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, failed: false, cancelled: false, paused: false, speed: 0, eta: None, panel: None,
     });
     let pad = ui::sc(24);
-    let top = ui::sc(10);
+    let top = ui::pick(10, 0);
     // Heading (operation name) and the big percentage at the right, like Windows 11's file dialog.
     let ofh = SelectObject(dc, f_head);
     let title = if snap.done && snap.cancelled {
@@ -123,7 +119,7 @@ pub(super) unsafe fn paint(hw: HWND) {
     // Progress bar: rounded track with an accent fill (dimmed while paused).
     let bar_top = top + ui::sc(38);
     let bar = RECT { left: pad, top: bar_top, right: rc.right - pad, bottom: bar_top + ui::sc(8) };
-    ui::fill(dc, bar, winrust_common::style::mix(p.bg, p.text, 0.14), ui::sc(4));
+    ui::fill(dc, bar, winrust_common::style::tone(|v| v.track, winrust_common::style::mix(p.bg, p.text, 0.14)), ui::sc(4));
     let w = (bar.right - bar.left) * snap.pct as i32 / 100;
     if w > 0 {
         let fill = if snap.paused || snap.cancelled { winrust_common::style::mix(p.accent, p.bg, 0.45) } else { p.accent };
@@ -156,17 +152,17 @@ pub(super) unsafe fn paint(hw: HWND) {
     let mut dy = status_top + ui::sc(22);
     if snap.total_files > 0 {
         let line1 = tf!("файлов: {} из {}", "{} of {} files", ja: "{} / {} ファイル", pt: "{} de {} arquivos", zh: "第 {} 个文件，共 {} 个", es: "{} de {} archivos", de: "{} von {} Dateien", fr: "{} sur {} fichiers", tr: "{} / {} dosya", tw: "第 {} 個檔案，共 {} 個", uk: "{} з {} файлів", snap.files, snap.total_files);
-        ui::text(dc, &line1, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::sc(18) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-        dy += ui::sc(18);
+        ui::text(dc, &line1, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::pick(18, 22) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        dy += ui::pick(18, 22);
     }
     if snap.total_bytes > 0 {
         let line2 = format!("{} / {}", crate::size_text(snap.bytes), crate::size_text(snap.total_bytes));
-        ui::text(dc, &line2, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::sc(18) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-        dy += ui::sc(18);
+        ui::text(dc, &line2, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::pick(18, 22) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        dy += ui::pick(18, 22);
     }
     if snap.panel.is_none() && !snap.done && !snap.current.is_empty() {
         let cur = tf!("Текущий файл: {}", "Current file: {}", ja: "現在のファイル: {}", pt: "Arquivo atual: {}", zh: "当前文件：{}", es: "Archivo actual: {}", de: "Aktuelle Datei: {}", fr: "Fichier actuel : {}", tr: "Geçerli dosya: {}", tw: "目前檔案：{}", uk: "Поточний файл: {}", snap.current);
-        ui::text(dc, &cur, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::sc(20) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        ui::text(dc, &cur, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::pick(20, 22) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
 
     // Buttons: Pause/Resume (running) and Cancel/Close.
@@ -190,7 +186,6 @@ pub(super) unsafe fn paint(hw: HWND) {
     SelectObject(dc, ofh);
     DeleteObject(f_body as _);
     DeleteObject(f_small as _);
-    EndPaint(hw, &ps);
 }
 
 #[cfg(test)]

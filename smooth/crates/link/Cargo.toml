@@ -1,0 +1,9 @@
+[package]
+name = "windows-link"
+description = "Stands in for the crate of the same name: functions of Windows are looked up when they are first called"
+# The version it takes the place of.
+version = "0.2.1"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish = false

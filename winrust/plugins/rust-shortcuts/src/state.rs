@@ -190,19 +190,26 @@ pub(crate) fn check_assignment(act: Action, s: Shortcut, table: &Table, only_ins
 // ---------- layout rects (logical px) ----------
 
 pub(crate) fn search_rect() -> [i32; 4] {
+    if winrust_common::style::frosted() { return [16, 0, SIDE_W - 16, 40]; }
     [14, 16, SIDE_W - 14, 48]
 }
 
 pub(crate) fn show_all_rect(ch_log: i32) -> [i32; 4] {
+    if winrust_common::style::frosted() { return [16, ch_log - 48, SIDE_W - 16, ch_log - 16]; }
     [14, ch_log - 42, SIDE_W - 14, ch_log - 12]
 }
 
 pub(crate) fn nav_rect(idx: usize) -> [i32; 4] {
+    if winrust_common::style::frosted() {
+        let y = 52 + idx as i32 * 40;
+        return [16, y, SIDE_W - 16, y + 40];
+    }
     let y = 62 + idx as i32 * 40;
     [10, y, SIDE_W - 10, y + 34]
 }
 
 pub(crate) fn reset_scope_rect(cw_log: i32) -> [i32; 4] {
+    if winrust_common::style::frosted() { return [cw_log - 224, 4, cw_log - 24, 44]; }
     [cw_log - 184, 16, cw_log - 24, 46]
 }
 

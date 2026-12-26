@@ -6,6 +6,7 @@ use windows_sys::Win32::{
 
 /// The viewer keeps a neutral canvas for photos; the native frame follows WinRust.
 pub(super) fn apply(hwnd: HWND) {
+    if winrust_common::style::frosted() { return; } // `glass::frame` does it
     let mut contrast = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
     let high_contrast = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, (&raw mut contrast).cast(), 0) } != 0
         && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;

@@ -141,7 +141,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
-    wall: Option<Layer>,
+    wall: Option<(Layer, Rc<Bitmap>)>,
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -172,6 +172,10 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+}
+
+fn paint_wall(l: &Layer, b: &Bitmap) -> Result<()> {
+    l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))
 }
 
 impl Overlay {
@@ -253,10 +257,10 @@ impl Overlay {
             _ if solid => Backdrop::Solid,
             Some(b) => {
                 let l = self.gfx.layer()?;
-                l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
+                paint_wall(&l, b)?;
                 l.stretch()?;
                 let brush = l.brush().cast()?;
-                self.wall = Some(l);
+                self.wall = Some((l, b.clone()));
                 Backdrop::Wallpaper(brush)
             }
             None => Backdrop::Live,
@@ -268,6 +272,21 @@ impl Overlay {
         }
         self.target = None;
         Ok(())
+    }
+
+    /// Whether nothing but the bar is there, and all of it stands still.
+    pub fn at_rest(&self) -> bool {
+        let panels = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().count();
+        let away = self.leaving.len() + self.fading_drags.len() + self.shot_flight.iter().count() + self.held.iter().count();
+        panels + away == 0 && self.bar.iter().all(|(_, s)| matches!(s.what, What::Island(_)) && s.at_rest())
+    }
+    /// The devices were replaced, and what they had painted is gone.
+    pub fn repaint(&mut self, st: &State, motion: Motion, shown: &Shown) -> Result<()> {
+        self.style.paint()?;
+        if let Some((l, b)) = &self.wall {
+            paint_wall(l, b)?;
+        }
+        self.refresh(st, motion, shown, views::topic::ALL)
     }
 
     /// Keep maximised windows off the bar.

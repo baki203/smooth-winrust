@@ -98,10 +98,39 @@ fn kill_search_host() {
     winrust_common::proc::pids("SearchHost.exe").into_iter().for_each(winrust_common::proc::kill);
 }
 
+/// Windows keeps parts of its old shell loaded that WinRust replaces (Start, the flyouts) and one it needs for Store apps. They idle:
+/// takes back the memory they hold but do not use (286 MB down to about 36 MB). What they do need Windows gives them again.
+fn trim_old_shell() {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, SetProcessWorkingSetSize}};
+    for (pid, name) in winrust_common::proc::list() {
+        if !["StartMenuExperienceHost.exe", "ShellHost.exe", "ShellAppRuntime.exe"].iter().any(|n| name.eq_ignore_ascii_case(n)) { continue; }
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !h.is_null() {
+                SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
 /// Ends SearchHost the moment it opens a window (a WinEvent, no polling: a process snapshot costs ~9 ms, every 2 s that was
 /// the launcher's whole idle CPU). A full look every 30 s catches one that never makes a window.
-fn search_host_guard() {
+fn search_host_guard(start: bool) {
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+    /// Windows' own Start comes up when a Win key press got past Smooth. The program stays loaded without a window on the screen
+    /// (Windows starts it again within seconds), so it is ended only when it shows itself, and Smooth opens its Start instead.
+    unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
+        let mut pid = 0u32;
+        if id != 0 || child != 0 || unsafe { GetWindowThreadProcessId(w, &mut pid) } == 0 || pid == 0 { return; }
+        if winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("StartMenuExperienceHost.exe")) {
+            winrust_common::proc::kill(pid);
+            unsafe {
+                let smooth = FindWindowW(wide("SmoothShellHost").as_ptr(), null());
+                if !smooth.is_null() { PostMessageW(smooth, RegisterWindowMessageW(wide("SmoothShellCall").as_ptr()), 3, 0); }
+            }
+        }
+    }
     unsafe extern "system" fn created(_: HWINEVENTHOOK, _: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
         thread_local! { static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; } // one app opens many windows in a row
         let mut pid = 0u32;
@@ -116,11 +145,18 @@ fn search_host_guard() {
     unsafe {
         // EVENT_OBJECT_CREATE, out of context (delivered in this thread's GetMessageW), not for our own windows
         SetWinEventHook(0x8000, 0x8000, null_mut(), Some(created), 0, 0, 0x0002);
+        if start {
+            SetWinEventHook(0x0003, 0x0003, null_mut(), Some(shown), 0, 0, 0x0002); // EVENT_SYSTEM_FOREGROUND
+            SetWinEventHook(0x8018, 0x8018, null_mut(), Some(shown), 0, 0, 0x0002); // EVENT_OBJECT_UNCLOAKED
+        }
         SetTimer(null_mut(), 0, 30_000, None);
+        let mut ticks = 0u32;
         let mut m: MSG = zeroed();
         while winrust_common::msg::next(&mut m) {
             if m.message == WM_TIMER {
                 kill_search_host();
+                if ticks % 10 == 1 { trim_old_shell(); } // 1 min after the start, then every 5 min
+                ticks += 1;
             }
         }
     }
@@ -168,7 +204,7 @@ fn main() {
         });
         let main = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.as_ptr(), wide(launcher_title()).as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), hi, null());
         if main.is_null() {
-            let msg = wide(&winrust_common::tf!("cannot create window (error {})", "cannot create window (error {})", zh: "无法创建搜索窗口（错误代码 {}）", es: "no se puede crear la ventana (error {})", tw: "無法建立視窗（錯誤 {}）", uk: "не вдалося створити вікно (помилка {})", GetLastError()));
+            let msg = wide(&winrust_common::tf!("cannot create window (error {})", "cannot create window (error {})", zh: "无法创建搜索窗口（错误代码 {}）", es: "no se puede crear la ventana (error {})", de: "Das Fenster lässt sich nicht öffnen (Fehler {})", tw: "無法建立視窗（錯誤 {}）", uk: "не вдалося створити вікно (помилка {})", GetLastError()));
             MessageBoxW(null_mut(), msg.as_ptr(), wide(launcher_title()).as_ptr(), MB_ICONERROR);
             return;
         }
@@ -181,7 +217,7 @@ fn main() {
 
         if sync_hotkeys(main, true) == Some(false) {
             let key = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchOpen).display();
-            let text = winrust_common::tf!("{} занят (запускатель уже работает?)", "{} is taken (is the launcher already running?)", ja: "{} は使用中です（ランチャーが既に実行中では？）", pt: "{} está em uso (o iniciador já está em execução?)", zh: "{} 已被占用（启动器是否已在运行？）", es: "{} está ocupado (¿el iniciador ya está en ejecución?)", tw: "{} 已被佔用（啟動器是否已在執行中？）", uk: "{} зайнято (запускач уже працює?)", key);
+            let text = winrust_common::tf!("{} занят (запускатель уже работает?)", "{} is taken (is the launcher already running?)", ja: "{} は使用中です（ランチャーが既に実行中では？）", pt: "{} está em uso (o iniciador já está em execução?)", zh: "{} 已被占用（启动器是否已在运行？）", es: "{} está ocupado (¿el iniciador ya está en ejecución?)", de: "{} ist belegt (läuft die Suche schon?)", tw: "{} 已被佔用（啟動器是否已在執行中？）", uk: "{} зайнято (запускач уже працює?)", key);
             MessageBoxW(null_mut(), wide(&text).as_ptr(), wide(launcher_title()).as_ptr(), MB_ICONERROR);
             return;
         }
@@ -189,9 +225,10 @@ fn main() {
         run_startups(&st(|s| s.mods.clone()));
         // SearchHost is started by svchost as a packaged app, which ignores the IFEO block the installer sets: end it whenever it appears.
         // Only when the installer's block is present (an uninstalled / unblocked setup must get its search back).
-        let blocked = winrust_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));
-        if blocked {
-            std::thread::spawn(search_host_guard);
+        let blocked = |exe: &str| winrust_common::reg::exists(&format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}"), Some("Debugger"));
+        if blocked("SearchHost.exe") {
+            let start = blocked("StartMenuExperienceHost.exe");
+            std::thread::spawn(move || search_host_guard(start));
         }
         let mut msg: MSG = zeroed();
         while winrust_common::msg::next(&mut msg) {
@@ -201,6 +238,39 @@ fn main() {
     }
 }
 
+
+#[cfg(test)]
+mod look {
+    use super::*;
+
+    /// The card as it is painted, for a look at a style without starting the launcher (its hotkeys and mods would take
+    /// over from the running one): WINRUST_STYLE=glass LOOK=out.raw cargo test the_card -- --ignored
+    #[test]
+    #[ignore]
+    fn the_card_into_a_file() {
+        let Some(out) = std::env::var_os("LOOK") else { return };
+        unsafe {
+            let (mut token, mut input): (usize, GdiplusStartupInput) = (0, zeroed());
+            input.GdiplusVersion = 1;
+            GdiplusStartup(&mut token, &input, null_mut());
+            let row = |a: &str, b: &str, g: &str| (a.to_string(), b.to_string(), 0, g.to_string());
+            let face = |px: i32, w: i32, f: &str| CreateFontW(-px, 0, 0, 0, w, 0, 0, 0, 1, 0, 0, winrust_common::style::text_quality(), 0, wide(f).as_ptr()) as isize;
+            let (ui, icons) = (ui_face(), winrust_common::style::icon_face());
+            let v = View { scale: 1.0, fonts: [face(20, 400, ui), face(15, 600, ui), face(15, 400, ui), face(18, 400, icons), face(13, 400, ui)], text: "rech".encode_utf16().collect(),
+                rows: vec![row("Rechnung 2026.pdf", r"C:\Dokumente", "\u{E8A5}"), row("Rechner", "App", "\u{E8EF}"), row("Rechnungen", r"D:\Ablage", "\u{E8B7}")], total: 3, sel_f: 0.0, caret: true, cursor: 4, range: 4..4,
+                history: vec![], offset: 0, renaming: false, menu: None, menu_items: vec![], menu_pinned: false, menu_search_pinned: false, purge: None, run: false, recent: false };
+            let (w, h) = (W, INPUT_H + PAD + 3 * ROW_H + FOOT_H);
+            let dc = CreateCompatibleDC(null_mut());
+            let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..zeroed() }, ..zeroed() };
+            let mut bits = null_mut();
+            let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            SelectObject(dc, bmp);
+            draw(dc, w, h, &v);
+            GdiFlush();
+            std::fs::write(out, std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize)).unwrap();
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

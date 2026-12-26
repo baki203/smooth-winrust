@@ -13,6 +13,10 @@ pub(super) fn theme() -> Theme {
     use winrust_common::style as st;
     let (p, s) = (st::pal(), st::style());
     let (glass, light, white) = (glass::aurora_style(), s.light(), rgb(255, 255, 255));
+    if st::frosted() {
+        let track = st::tone(|v| v.track, p.line);
+        return Theme { bg: p.bg, card: p.hover, sep: p.line, hover: p.active, accent: p.accent, fg: p.text, dim: p.dim, off: track, square: s.square(), glass, light };
+    }
     if !glass {
         let up = |t: f32| mix(p.bg, p.text, t);
         let card = st::card();
@@ -35,7 +39,7 @@ pub(super) unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
             FillRect(dc, &r, b);
             DeleteObject(b as _);
         } else {
-            glass::with_canvas(dc, |g| glass::fill_rounded_on(g, r, color, 1.0, d));
+            glass::with_canvas(dc, |g| glass::fill_exact(g, r, color, 1.0, d));
         }
     }
 }
@@ -120,6 +124,7 @@ pub(super) fn max_scroll(rows: usize, ch: i32) -> i32 {
 /// Dark or light borders, the border's colour and round corners (Windows 11; older Windows ignores the calls).
 pub(super) unsafe fn frame(hwnd: HWND) {
     let t = theme();
+    if winrust_common::style::frosted() { return; } // `glass::frame` does it
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
     set(20, !t.light as u32);
     set(34, mix(t.bg, t.fg, if t.light { 0.2 } else { 0.32 }));
@@ -130,16 +135,18 @@ pub(super) unsafe fn frame(hwnd: HWND) {
 /// 0 body, 1 page title, 2 icons, 3 small text, 4 section headers, 5 small icons, 6 caption buttons.
 pub(super) fn refresh_fonts() {
     thread_local! {
+        static GLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static LAST_FACE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     }
     let mono = winrust_common::style::style().mono();
     let face = winrust_common::style::ui_face();
     APP.with_borrow_mut(|a| {
-        let same_face = LAST_FACE.with_borrow(|f| f.as_str() == face);
+        let frosted = winrust_common::style::frosted();
+        let same_face = LAST_FACE.with_borrow(|f| f.as_str() == face) && GLASS.replace(frosted) == frosted;
         if a.fonts[0] != 0 && a.mono == mono && same_face {
             return;
         }
-        let font = |h: f32, w: i32, face: &str| unsafe { CreateFontW(-((h * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize };
+        let font = |h: f32, w: i32, face: &str| unsafe { CreateFontW(-((Ink::size(h) * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, winrust_common::style::text_quality(), 0, wide(face).as_ptr()) as isize };
         let icons = winrust_common::style::icon_face();
         let new = [font(14.5, 400, face), font(25.0, 600, face), font(16.0, 400, icons), font(12.0, 400, face), font(14.5, 600, face), font(13.0, 400, icons), font(10.0, 400, icons)];
         for f in a.fonts.into_iter().filter(|&f| f != 0) {
@@ -173,7 +180,7 @@ mod values;
 #[cfg(test)]
 pub(super) use cache::scaled_wallpaper;
 pub(super) use ink::Ink;
-pub(super) use paint::paint;
+pub(super) use paint::{paint, part};
 pub(super) use values::stale;
 
 #[cfg(test)]

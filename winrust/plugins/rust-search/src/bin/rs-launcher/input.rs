@@ -84,14 +84,23 @@ pub(crate) unsafe fn text_changed(h: HWND) {
 pub(crate) unsafe fn apply_style(main: HWND) {
     let scale = st(|s| s.scale);
     let font = |px: i32, weight: i32, face: &str| {
-        CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, wide(face).as_ptr()) as isize
+        CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, winrust_common::style::text_quality() as _, 0, wide(face).as_ptr()) as isize
     };
     let face = ui_face();
-    let fonts = [font(22, 400, face), font(16, 600, face), font(13, 400, face), font(20, 400, winrust_common::style::icon_face()), font(12, 400, face)];
+    let fonts = if frosted() { [font(20, 400, face), font(15, 600, face), font(15, 400, face), font(18, 400, winrust_common::style::icon_face()), font(13, 400, face)] } else { [font(22, 400, face), font(16, 600, face), font(13, 400, face), font(20, 400, winrust_common::style::icon_face()), font(12, 400, face)] };
     for f in st(|s| std::mem::replace(&mut s.fonts, fonts)) {
         if f != 0 {
             DeleteObject(f as _);
         }
+    }
+    // glass needs the opacity of every pixel, which a window that fades as a whole does not have
+    let ex = GetWindowLongW(main, GWL_EXSTYLE);
+    let want = if frosted() { ex & !(WS_EX_LAYERED as i32) } else { ex | WS_EX_LAYERED as i32 };
+    if want != ex { SetWindowLongW(main, GWL_EXSTYLE, want); }
+    winrust_common::glass::dress(main);
+    if frosted() {
+        st(|s| s.round_with_region = false);
+        return;
     }
     // Windows 11: rounded corners (square in the terminal and tiling styles), dark frame, border colour. Windows 10 rejects the corner attribute.
     let square = style().square();

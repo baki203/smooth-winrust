@@ -7,7 +7,7 @@ pub(crate) fn who() -> Option<String> {
     let exe = env::current_exe().ok()?;
     let m = fs::metadata(&exe).ok()?;
     let mut who = format!("{}|{}|{}|{}", exe.to_string_lossy().to_lowercase(), m.len(), m.last_write_time(), user()?);
-    for v in ["APPDATA", "LOCALAPPDATA", "ProgramData", "WINRUST_STYLE"] {
+    for v in ["APPDATA", "LOCALAPPDATA", "ProgramData", "WINRUST_STYLE", "WINRUST_GLASS", "WINRUST_GLASS_BACK"] {
         who.push('|');
         who.push_str(&env::var_os(v).unwrap_or_default().to_string_lossy());
     }
@@ -31,7 +31,7 @@ fn user() -> Option<String> {
 
 /// The files that decide how a folder window looks, with their sizes and times.
 #[derive(PartialEq, Eq)]
-pub(crate) struct Settings { files: Vec<(OsString, u64, u64)>, single_click: bool }
+pub(crate) struct Settings { files: Vec<(OsString, u64, u64)>, single_click: bool, see_through: bool }
 
 pub(crate) fn settings() -> Settings {
     let own = place_file().parent().map(Path::to_path_buf);
@@ -41,7 +41,7 @@ pub(crate) fn settings() -> Settings {
         .flat_map(|(entries, wanted)| entries.flatten().filter(move |e| wanted(&e.file_name().to_string_lossy())))
         .filter_map(|e| { let m = e.metadata().ok()?; Some((e.path().into_os_string(), m.len(), m.last_write_time())) }).collect();
     files.sort();
-    Settings { files, single_click: single_click() }
+    Settings { files, single_click: single_click(), see_through: winrust_common::glass::see_through() }
 }
 
 /// %ProgramData%\WinRust: all but the note of the last update check.

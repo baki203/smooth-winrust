@@ -3,7 +3,7 @@
 //! The shape is five numbers in one property set. Springs run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
-use crate::gfx::Gfx;
+use crate::gfx::{Gfx, Layer};
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -41,6 +41,9 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    layer: Layer,
+    /// The picture of the shadow: its size, its corner and how dark it is.
+    looks: (u32, f32, f32),
 }
 
 impl GlassStyle {
@@ -48,14 +51,20 @@ impl GlassStyle {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
         let layer = gfx.layer()?;
-        layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
-        layer.stretch()?;
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        let style = GlassStyle { backdrop, shadow: nine, shadow_reach: reach, layer, looks: (n, corner, strength) };
+        style.paint()?;
+        style.layer.stretch()?;
+        Ok(style)
+    }
+    /// Again after the device was replaced.
+    pub fn paint(&self) -> Result<()> {
+        let (n, corner, strength) = self.looks;
+        let px = shadow_pixels(n, self.shadow_reach, corner, strength);
+        self.layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))
     }
 }
 

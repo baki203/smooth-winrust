@@ -124,6 +124,57 @@ pub(crate) fn view_max(a: &App, cw: i32, ch: i32) -> i32 {
     }
 }
 
+/// The wheel over the page or the sidebar. On plain glass the picture glides and only what comes into view is painted; over a
+/// background of its own, or while something floats on the page, every frame is a whole one (`fx`).
+pub(crate) unsafe fn glide(hwnd: HWND, by: i32, sidebar: bool) {
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        let (dpi, busy) = APP.with_borrow(|a| (a.dpi.max(1), a.pending > 0 || a.prompt.is_some() || a.msg.is_some()));
+        let p = |v: i32| v * dpi / 96;
+        let step = || {
+            let at = |a: &App| p(if sidebar { a.nav_scroll } else { a.scroll });
+            let before = APP.with_borrow(at);
+            if sidebar { APP.with_borrow_mut(|a| a.nav_scroll += by); }
+            clamp_scroll(hwnd, if sidebar { 0 } else { by });
+            before - APP.with_borrow(at)
+        };
+        if !winrust_common::style::frosted() || busy || fx::FX.with_borrow(|f| f.moving()) {
+            step();
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        }
+        // the page up to the strip of its thumb
+        let area = if sidebar { RECT { left: p(8), top: p(sidebar::nav_top()), right: p(SIDE), bottom: rc.bottom - p(sidebar::FOOT) } } else { rows_area(&rc, dpi) };
+        winrust_common::roll::glide(hwnd, area, || { let by = step(); fx::FX.with_borrow_mut(|f| f.jump()); by }, |dc, part| crate::draw::part(hwnd, dc, part));
+        if !sidebar { InvalidateRect(hwnd, &RECT { left: area.right, top: area.top, ..rc }, 0); }
+    }
+}
+
+fn rows_area(rc: &RECT, dpi: i32) -> RECT {
+    let p = |v: i32| v * dpi / 96;
+    RECT { left: p(SIDE) + 1, top: p(HEAD), right: rc.right - p(14), bottom: rc.bottom }
+}
+
+/// The held thumb follows the pointer, and the rows are there at once.
+pub(crate) unsafe fn drag_thumb(hwnd: HWND, rc: &RECT, y: i32) {
+    unsafe {
+        let (by, dpi, busy) = APP.with_borrow_mut(|a| {
+            let before = a.scroll * a.dpi / 96;
+            chrome::drag_thumb(a, rc.right, rc.bottom, y);
+            (before - a.scroll * a.dpi / 96, a.dpi.max(1), a.pending > 0 || a.prompt.is_some() || a.msg.is_some())
+        });
+        fx::FX.with_borrow_mut(|f| f.jump());
+        if !winrust_common::style::frosted() || busy {
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        }
+        let area = rows_area(rc, dpi);
+        winrust_common::roll::shift(hwnd, &area, by);
+        InvalidateRect(hwnd, &RECT { left: area.right, top: area.top, ..*rc }, 0);
+    }
+}
+
 pub(crate) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();

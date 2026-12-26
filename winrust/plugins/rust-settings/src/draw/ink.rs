@@ -30,12 +30,17 @@ enum Face {
 }
 
 impl Ink {
+    /// Text is a little larger on glass: 15 px, 13 for notes.
+    pub(crate) fn size(px: f32) -> f32 {
+        if !winrust_common::style::frosted() || px > 15.0 { px } else if px >= 13.0 { 15.0 } else { px.max(13.0) }
+    }
     pub(super) fn new(clip: RECT, alpha: f32) -> Ink {
         Ink { items: Vec::new(), clip, alpha }
     }
     fn add(&mut self, face: Face, px: f32, s: &str, r: RECT, color: u32, flags: u32) {
         let (clip, alpha) = (self.clip, self.alpha);
         if r.right > r.left && r.bottom > clip.top && r.top < clip.bottom && alpha > 0.0 {
+            let px = if face == Face::Icon { px } else { Ink::size(px) };
             self.items.push(Word { face, px, s: s.into(), r, color, flags, clip, alpha });
         }
     }

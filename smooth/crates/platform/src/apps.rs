@@ -9,11 +9,9 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
-use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -432,100 +430,34 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     }
 }
 
-enum Source {
-    Dir(HANDLE),
-    Reg(HKEY, HANDLE),
-}
-impl Source {
-    fn dir(path: &Path, subtree: bool) -> Option<Source> {
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
-        (!h.is_invalid()).then_some(Source::Dir(h))
-    }
-    fn reg(root: HKEY, path: &str) -> Option<Source> {
-        unsafe {
-            let mut key = HKEY::default();
-            RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_NOTIFY | KEY_READ, &mut key).ok().ok()?;
-            let Ok(event) = CreateEventW(None, false, false, None) else {
-                let _ = RegCloseKey(key);
-                return None;
-            };
-            let s = Source::Reg(key, event);
-            s.arm().then_some(s)
-        }
-    }
-    fn handle(&self) -> HANDLE {
-        match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
-        }
-    }
-    fn arm(&self) -> bool {
-        unsafe {
-            match *self {
-                Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
-            }
-        }
-    }
-}
-impl Drop for Source {
-    fn drop(&mut self) {
-        unsafe {
-            match *self {
-                Source::Dir(h) => {
-                    let _ = FindCloseChangeNotification(h);
-                }
-                Source::Reg(key, event) => {
-                    // Cancel any pending notification on the key before closing its event handle.
-                    let _ = RegCloseKey(key);
-                    let _ = CloseHandle(event);
-                }
-            }
-        }
-    }
-}
-
-fn known_dir(id: &GUID) -> Option<PathBuf> {
-    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
+/// Where the Start menu of this user or of all users is. Read from where Windows keeps it: asking the shell takes 0.3 MB for good.
+fn start_menu(root: HKEY, name: &str, id: &GUID) -> Option<PathBuf> {
+    let kept = reg_text(root, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders", name).map(PathBuf::from).filter(|p| p.is_dir());
+    kept.or_else(|| unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from))
 }
 fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }
 
-fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
-    while !sources.is_empty() {
-        let mut handles: Vec<HANDLE> = sources.iter().map(Source::handle).collect();
-        if let Some(s) = stop {
-            handles.push(s);
-        }
-        let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-        let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-        if i >= sources.len() {
-            break;
-        }
-        if !sources[i].arm() {
-            sources.remove(i);
-        }
-        post(());
-    }
-}
-
 /// Reports whenever apps are installed or removed; sleeps in between.
 pub fn watch(post: Post<()>) {
+    // Where the games are may take a while to say: a disk can be asleep.
     crate::util::thread("apps-watch", move || {
-        let mut sources = vec![];
-        for id in [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu] {
-            if let Some(dir) = known_dir(id) {
-                sources.extend(Source::dir(&dir, true));
+        let menus = [(HKEY_CURRENT_USER, "Start Menu", &FOLDERID_StartMenu), (HKEY_LOCAL_MACHINE, "Common Start Menu", &FOLDERID_CommonStartMenu)];
+        let menus: Vec<PathBuf> = menus.into_iter().filter_map(|(root, name, id)| start_menu(root, name, id)).collect();
+        let games = steam_dirs();
+        crate::watch::join(move |w| {
+            let say = || {
+                let post = post.clone();
+                move || post(())
+            };
+            menus.iter().for_each(|d| w.dir(d, true, say()));
+            games.iter().for_each(|d| w.dir(d, false, say()));
+            const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+            for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS) {
+                w.keys(root, path, say());
             }
-        }
-        for dir in steam_dirs() {
-            sources.extend(Source::dir(&dir, false));
-        }
-        const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
-        for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS) {
-            sources.extend(Source::reg(root, path));
-        }
-        wait_loop(sources, None, post);
+        });
     });
 }
 
@@ -540,43 +472,10 @@ mod tests {
         assert_eq!(v.iter().map(|a| a.target.is_empty()).collect::<Vec<_>>(), [true, true, false, false]);
     }
     #[test]
-    fn dir_watcher_hears_added_and_removed_shortcuts() {
-        use std::sync::mpsc::channel;
-        use std::time::Duration;
-        use windows::Win32::System::Threading::SetEvent;
-        let dir = std::env::temp_dir().join(format!("smooth-apps-watch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let stop = unsafe { CreateEventW(None, true, false, None) }.unwrap();
-        let stop_raw = stop.0 as isize;
-        let (tx, rx) = channel();
-        let (ready_tx, ready_rx) = channel();
-        let watch_dir = dir.clone();
-        let handle = std::thread::spawn(move || {
-            let src = Source::dir(&watch_dir, true).unwrap();
-            let _ = ready_tx.send(());
-            wait_loop(
-                vec![src],
-                Some(HANDLE(stop_raw as _)),
-                std::sync::Arc::new(move |()| {
-                    let _ = tx.send(());
-                }),
-            );
-        });
-        ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        let file = dir.join("demo.lnk");
-        std::fs::write(&file, b"x").unwrap();
-        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "adding a shortcut notifies");
-        while rx.try_recv().is_ok() {}
-        std::fs::remove_file(&file).unwrap();
-        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "removing a shortcut notifies");
-        unsafe {
-            let _ = SetEvent(stop);
+    fn the_start_menus_are_where_the_shell_says() {
+        for (root, name, id) in [(HKEY_CURRENT_USER, "Start Menu", &FOLDERID_StartMenu), (HKEY_LOCAL_MACHINE, "Common Start Menu", &FOLDERID_CommonStartMenu)] {
+            let shell = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok().map(take).unwrap();
+            assert_eq!(start_menu(root, name, id).unwrap().to_string_lossy().to_lowercase(), shell.to_lowercase());
         }
-        handle.join().unwrap();
-        unsafe {
-            let _ = CloseHandle(stop);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

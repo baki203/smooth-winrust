@@ -131,7 +131,7 @@ pub fn welcome_file() -> Option<PathBuf> {
 /// A first install: the welcome page was never shown and nothing has been chosen yet. Settings from before the page
 /// existed count as chosen, so an update does not greet somebody who has been here for a while.
 pub fn welcome_due() -> bool {
-    welcome_due_of(welcome_file().is_some_and(|p| p.exists()), glass_file().is_some_and(|p| p.exists()))
+    welcome_due_of(welcome_file().is_some_and(|p| p.exists()), glass_file().and_then(|p| std::fs::read(p).ok()).is_some_and(|t| t.contains(&b'=')))
 }
 pub fn welcome_due_of(shown: bool, chosen: bool) -> bool {
     !shown && !chosen
@@ -243,7 +243,8 @@ pub fn glass_cfg() -> GlassCfg {
 
 /// Writes Oxid's `glass.txt` and refreshes the in-process cache.
 pub fn save_glass(cfg: &GlassCfg) -> io::Result<()> {
-    write_file("glass.txt", &glass_text(cfg))?;
+    let old = data_file("glass.txt").map_or(Ok(String::new()), |p| super::storage::read_or_missing(&p))?;
+    write_file("glass.txt", &super::variants::keep_variant(&old, &glass_text(cfg)))?; // the Glass style's look is on the first line
     GLASS.store(*cfg);
     Ok(())
 }
@@ -251,5 +252,7 @@ pub fn save_glass(cfg: &GlassCfg) -> io::Result<()> {
 
 pub(super) fn invalidate_glass() {
     GLASS.invalidate();
+    super::variants::PICKED.invalidate();
+    super::picture::READ.invalidate();
     DOCK_APPS.invalidate();
 }

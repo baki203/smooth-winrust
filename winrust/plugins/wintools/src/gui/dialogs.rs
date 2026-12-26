@@ -1,4 +1,4 @@
-use super::{client, ctl, from_w, place, px, send, set_text, text, w, window};
+use super::{KIND_ACCENT, client, ctl, from_w, glass, place, px, send, set_kind, set_text, text, w, window};
 use crate::theme;
 use std::cell::Cell;
 use std::ptr::null_mut;
@@ -82,7 +82,7 @@ pub fn prompt_lines(owner: HWND, title: &str, initial: &str) -> Option<String> {
 }
 
 fn ask(owner: HWND, title: &str, initial: &str, lines: bool) -> Option<String> {
-    let (width, height) = if lines { (520, 360) } else { (420, 140) };
+    let (width, height) = if lines { (520, 360) } else if glass() { (420, 184) } else { (420, 140) };
     let h = window("wintools-prompt", title, width, height, prompt_proc, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
     // not id 1: that is IDOK, and the edit's focus notice would press it
     let many = if lines { WS_VSCROLL | WS_HSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 } else { 0 };
@@ -94,11 +94,18 @@ fn ask(owner: HWND, title: &str, initial: &str, lines: bool) -> Option<String> {
         set_text(edit, initial); // after the limit is lifted
     }
     let ok = ctl(h, "BUTTON", "OK", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, IDOK as usize);
-    let no = ctl(h, "BUTTON", winrust_common::t!("Отмена", "Cancel", tw: "取消", uk: "Скасувати", es: "Cancelar"), WS_TABSTOP, 0, IDCANCEL as usize);
+    let no = ctl(h, "BUTTON", winrust_common::t!("Отмена", "Cancel", tw: "取消", uk: "Скасувати", es: "Cancelar", de: "Abbrechen"), WS_TABSTOP, 0, IDCANCEL as usize);
     let (cx, cy) = client(h);
-    place(edit, px(12), px(16), cx - px(24), if lines { cy - px(68) } else { px(24) });
-    place(ok, cx - px(196), cy - px(40), px(90), px(28));
-    place(no, cx - px(100), cy - px(40), px(90), px(28));
+    if glass() {
+        set_kind(ok, KIND_ACCENT);
+        place(edit, px(24), 0, cx - px(48), if lines { cy - px(80) } else { px(40) });
+        place(ok, cx - px(144), cy - px(64), px(120), px(40));
+        place(no, cx - px(272), cy - px(64), px(120), px(40));
+    } else {
+        place(edit, px(12), px(16), cx - px(24), if lines { cy - px(68) } else { px(24) });
+        place(ok, cx - px(196), cy - px(40), px(90), px(28));
+        place(no, cx - px(100), cy - px(40), px(90), px(28));
+    }
     theme::attach(h);
     PROMPT.set(0);
     unsafe {

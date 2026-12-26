@@ -32,6 +32,8 @@ pub(crate) fn new_button_w() -> i32 {
 }
 
 pub(crate) fn layout(cw: i32, n: usize) -> Layout {
+    let (can_new, drives) = ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))));
+    if frosted() { return super::glass_look::layout(cw, n, can_new, drives); }
     let (ty0, ty1) = (sc(8), sc(36));
     let tw = ((cw - sc(12) * 2 - sc(36)) / n.max(1) as i32 - sc(4)).clamp(sc(90), sc(220));
     let tabs: Vec<RECT> = (0..n as i32).map(|i| { let l = sc(12) + i * (tw + sc(4)); rc(l, ty0, l + tw, ty1) }).collect();
@@ -47,7 +49,6 @@ pub(crate) fn layout(cw: i32, n: usize) -> Layout {
     let view = rc(side.left - sc(4) - bs, by0, side.left - sc(4), by1);
     let search = rc(view.left - sc(4) - bs, by0, view.left - sc(4), by1);
     let reload = btn(3);
-    let (can_new, drives) = ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))));
     let new = if can_new { let l = reload.right + sc(6); rc(l, by0, l + new_button_w(), by1) } else { rc(0, 0, 0, 0) };
     let start = if can_new { new.right } else { reload.right } + sc(8);
     // command buttons only while the address pill keeps a usable width
@@ -123,7 +124,7 @@ pub unsafe fn remote_tab_drag(h: HWND, sx: i32, sy: i32) -> Option<usize> {
     ScreenToClient(chrome, &mut p);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(chrome, &mut cr);
-    let slot = if p.y >= 0 && p.y < sc(40) { tab_gap(&layout(cr.right, n).tabs, p.x) } else { n };
+    let slot = if p.y >= 0 && p.y < sc(tabs_h()) { tab_gap(&layout(cr.right, n).tabs, p.x) } else { n };
     if REMOTE_HOVER.replace(Some(slot)) != Some(slot) { InvalidateRect(chrome, ptr::null(), 0); }
     Some(slot)
 }
@@ -181,14 +182,16 @@ pub fn place_edit(chrome: HWND) {
         if edit.is_null() { return; }
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(chrome, &mut r);
-        let p = layout(r.right, 1).pill;
-        let eh = sc(20);
+        let l = layout(r.right, 1);
+        let p = if asking() { search_pill(&l) } else { l.pill };
+        let eh = sc(if frosted() { 22 } else { 20 });
         let right_pad = if asking() || searching() {
             scope_chip_metrics(chrome, &dir).map_or(sc(16), |(_, w)| w + sc(16))
         } else {
             sc(16)
         };
-        MoveWindow(edit, p.left + sc(40), (p.top + p.bottom - eh) / 2, (p.right - p.left - sc(40) - right_pad).max(0), eh, 1);
+        let left_pad = sc(if !frosted() { 40 } else if asking() { 44 } else { 16 });
+        MoveWindow(edit, p.left + left_pad, (p.top + p.bottom - eh) / 2, (p.right - p.left - left_pad - right_pad).max(0), eh, 1);
         if GetFocus() != edit { ShowWindow(edit, SW_HIDE); } // the path parts are painted instead until the pill is clicked
     }
 }

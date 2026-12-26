@@ -6,7 +6,7 @@ use super::nav_pins::NAV;
 pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     let (active_list, main_list, glist) = ST.with(|c| c.try_borrow().map_or((ptr::null_mut(), ptr::null_mut(), ptr::null_mut()), |s| (s.list, s.main_list, s.glist)));
     let nav = NAVWND.get() as HWND;
-    let (top, status) = (sc(CHROME_H), sc(STATUS_H));
+    let (top, status) = (sc(chrome_h()), sc(status_h()));
     let (mut nc_w, mut rest, mut old_client_w) = (0, 0, 0);
     if !main_list.is_null() {
         let mut wr: RECT = std::mem::zeroed();
@@ -19,13 +19,13 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     }
     let mut nw = if cw > sc(760) { sc(clamp_nav_w(nav_w_vis().round() as i32, cw, SCALE.get())) } else { 0 };
     if nw > 0 && !main_list.is_null() {
-        let max_nw = (cw - rest - nc_w - sc(80) - sc(LIST_MARGIN)).max(sc(NAV_MIN_W));
+        let max_nw = (cw - rest - nc_w - sc(80) - list_margin()).max(sc(NAV_MIN_W));
         nw = nw.min(max_nw);
     }
     let h = (ch - top - status).max(0);
-    let lx = nw + sc(LIST_MARGIN);
+    let lx = nw + list_margin();
     let side = crate::details::window();
-    let dw = crate::details::pane_w((cw - sc(LIST_MARGIN)).max(0), nw);
+    let dw = crate::details::pane_w((cw - list_margin()).max(0), nw);
     let new_list_w = (cw - lx - dw).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
     let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get() || crate::details::dragging();
@@ -63,6 +63,9 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         if !glist.is_null() { MoveWindow(glist, lx, top, new_list_w, h, 1); }
     }
     if !main_list.is_null() && new_client_w >= old_client_w { fit_browser_columns_w(main_list, new_client_w); }
+    // the scrollbar came or went with the new size: the width it was made for is not the one it has
+    let mut real: RECT = std::mem::zeroed();
+    if !main_list.is_null() && GetClientRect(main_list, &mut real) != 0 && real.right != new_client_w { fit_browser_columns_w(main_list, real.right); }
     if live {
         if !active_list.is_null() {
             SendMessageW(active_list, WM_SETREDRAW, 1, 0);
@@ -85,13 +88,28 @@ pub(crate) unsafe fn relayout_pane(h: HWND) {
 /// Chrome on top, the pane on the left (hidden when the window is narrow), the list takes the rest.
 pub unsafe fn layout_children(cw: i32, ch: i32) {
     let chrome = ST.with(|c| c.try_borrow().map_or(ptr::null_mut(), |s| s.tab));
-    MoveWindow(chrome, 0, 0, cw, sc(CHROME_H), 1);
+    MoveWindow(chrome, 0, 0, cw, sc(chrome_h()), 1);
     layout_nav_and_list(cw, ch);
 }
 
 /// The pane's scroll offset after moving by `by` px: never past the first or the last item.
 pub(crate) fn nav_clamp(cur: i32, by: i32, content: i32, view: i32) -> i32 {
     (cur + by).min(content - view).max(0)
+}
+
+/// The wheel over the pane: its rows glide.
+pub(crate) unsafe fn nav_glide(hwnd: HWND, by: i32) {
+    if NAVDRAG.get().is_some() || !plain(winrust_common::style::style()) { return nav_scroll(hwnd, by); }
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut cr);
+    let change = || {
+        let before = NAVSCROLL.get();
+        nav_scroll(hwnd, by);
+        ValidateRect(hwnd, ptr::null()); // only what comes into view is painted
+        before - NAVSCROLL.get()
+    };
+    // without the window's edge on the left and the splitter on the right
+    winrust_common::roll::glide(hwnd, rc(sc(8), 0, cr.right - sc(4), cr.bottom), change, |dc, _| winrust_common::glass::child::meant_for(hwnd, || draw_nav(hwnd, dc)));
 }
 
 pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {

@@ -2,6 +2,7 @@ use crate::{
     APP, DECODING, GEN, SCALE_GEN, TIMER_HQ, WM_IMG, WM_SCALED, start_decode,
     buttons, cache, decode, frame, go, load, open, title, view, wide,
 };
+use crate::full::{full, is_full};
 use crate::render::{cancel_hq, paint, spawn_hq_scale, wanted_scale, wheel_zoom_factor, zoomed};
 use std::{
     path::Path,
@@ -40,7 +41,9 @@ fn delete_current(hwnd: HWND) {
 /// Does what a key or an on-screen button asks for.
 pub(crate) fn run(hwnd: HWND, act: KeyAction) {
     match act {
+        KeyAction::Close if is_full() => full(hwnd),
         KeyAction::Close => unsafe { DestroyWindow(hwnd); },
+        KeyAction::Full => full(hwnd),
         KeyAction::Next => go(hwnd, |i, n| (i + 1).min(n.saturating_sub(1))),
         KeyAction::Prev => go(hwnd, |i, _| i.saturating_sub(1)),
         KeyAction::First => go(hwnd, |_, _| 0),
@@ -85,8 +88,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             return r;
         }
         let client = || {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hwnd, &mut rc);
+            let rc = winrust_common::glass::frame::content(hwnd);
             (rc.right as f64, rc.bottom as f64)
         };
         match msg {
@@ -181,6 +183,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             WM_MOUSEWHEEL => {
                 let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: (lp >> 16) as i16 as i32 };
                 ScreenToClient(hwnd, &mut p);
+                p.y -= winrust_common::glass::frame::shift(hwnd);
                 let (cw, ch) = client();
                 let k = wheel_zoom_factor((wp >> 16) as i16);
                 cancel_hq(hwnd);
@@ -223,13 +226,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_LBUTTONDBLCLK => {
-                cancel_hq(hwnd);
-                APP.with_borrow_mut(|a| {
-                    a.immediate_hq = a.zoom.is_some();
-                    (a.zoom, a.off) = (a.zoom.is_none().then_some(1.0), (0.0, 0.0));
-                });
-                InvalidateRect(hwnd, null(), 0);
-                title(hwnd);
+                full(hwnd);
                 0
             }
             m if m == winrust_common::shortcuts::msg() => {
@@ -241,6 +238,12 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 if let Some(act) = photo_key_action(&snapshot(), wp as u32, current_mods()) {
                     run(hwnd, act);
                 }
+                0
+            }
+            // closed from full screen: the window's own place is the one to remember
+            WM_CLOSE if is_full() => {
+                full(hwnd);
+                DestroyWindow(hwnd);
                 0
             }
             WM_DESTROY => {
@@ -255,7 +258,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum KeyAction { Close, Next, Prev, First, Last, Delete, ActualSize, Fit, Rotate(bool) }
+pub(crate) enum KeyAction { Close, Full, Next, Prev, First, Last, Delete, ActualSize, Fit, Rotate(bool) }
 
 /// Maps a key press in PhotoView to its action, keeping navigation alternatives free from other tools' shortcuts.
 pub(crate) fn photo_key_action(table: &winrust_common::shortcuts::Table, vk: u32, mods: u32) -> Option<KeyAction> {
@@ -279,6 +282,7 @@ pub(crate) fn photo_key_action(table: &winrust_common::shortcuts::Table, vk: u32
             VK_SPACE | VK_NEXT if !taken(0, vk) => Some(KeyAction::Next),
             VK_BACK | VK_PRIOR if !taken(0, vk) => Some(KeyAction::Prev),
             k if k == b'0' as u16 && !taken(0, vk) => Some(KeyAction::Fit),
+            VK_F11 | VK_RETURN if !taken(0, vk) => Some(KeyAction::Full),
             _ => None,
         };
     }

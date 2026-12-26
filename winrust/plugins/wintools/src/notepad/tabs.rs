@@ -7,8 +7,27 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use winrust_common::{t, tf};
 
+/// Puts the text of a restored tab into its edit, the first time the tab is shown.
+fn fill(i: usize) {
+    let Some((d, wait)) = DOCS.with_borrow_mut(|all| { let d = all.get_mut(i)?; let w = d.wait.take()?; Some((d.clone(), w)) }) else { return };
+    let e = d.edit as HWND;
+    let dirty = modified(e);
+    let before = RESTORING.replace(true); // filling is not editing
+    match &wait {
+        Wait::Text(s) => set_text(e, s),
+        Wait::Disk => if let Some((s, _)) = d.disk.as_deref().and_then(decode) { set_text(e, &s) },
+    }
+    RESTORING.set(before);
+    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
+    send(e, EM_SETMODIFY, dirty as usize, 0);
+    DOCS.with_borrow_mut(|all| if let Some(x) = all.iter_mut().find(|x| x.edit == d.edit) { x.text_id = d.text_id; });
+}
+
 pub(super) fn switch(i: usize) {
     CUR.set(i);
+    fill(i);
+    reveal(i);
+    layout();
     for (k, d) in DOCS.with_borrow(Clone::clone).iter().enumerate() {
         unsafe {
             ShowWindow(d.edit as HWND, if k == i { SW_SHOW } else { SW_HIDE });
@@ -21,9 +40,11 @@ pub(super) fn switch(i: usize) {
     schedule_save();
 }
 
-pub(super) fn new_tab() {
+/// An empty tab at the end, not shown yet.
+pub(super) fn add_tab() {
     let h = main_h();
     let e = ctl(h, "RICHEDIT50W", "", WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL | ES_WANTRETURN) as u32, 0, 1);
+    unsafe { winrust_common::roll::rich(e) };
     send(e, EM_SETTEXTMODE, TM_PLAINTEXT as usize, 0);
     send(e, EM_EXLIMITTEXT, 0, 0x7FFF_FFFE);
     send(e, EM_SETUNDOLIMIT, 1000, 0);
@@ -33,8 +54,11 @@ pub(super) fn new_tab() {
     pub(super) static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(200);
     let tab = ctl(h, "BUTTON", "", BS_PUSHBUTTON as u32, 0, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     set_kind(tab, KIND_TAB);
-    DOCS.with_borrow_mut(|d| d.push(Doc { edit: e as isize, tab: tab as isize, path: None, enc: Enc::Utf8, lf: false, disk: None, text_id: 0, base_id: 0 }));
-    layout();
+    DOCS.with_borrow_mut(|d| d.push(Doc { edit: e as isize, tab: tab as isize, path: None, enc: Enc::Utf8, lf: false, disk: None, text_id: 0, base_id: 0, wait: None, first: "".into() }));
+}
+
+pub(super) fn new_tab() {
+    add_tab();
     switch(DOCS.with_borrow(Vec::len) - 1);
 }
 
@@ -43,7 +67,7 @@ pub(super) fn may_discard() -> bool {
     if !modified(edit()) {
         return true;
     }
-    let ask = tf!("Сохранить изменения в «{}»?", "Save changes to '{}'?", tw: "要儲存對「{}」所做的變更嗎？", uk: "Зберегти зміни в «{}»?", es: "¿Guardar los cambios en «{}»?", name(&doc()));
+    let ask = tf!("Сохранить изменения в «{}»?", "Save changes to '{}'?", tw: "要儲存對「{}」所做的變更嗎？", uk: "Зберегти зміни в «{}»?", es: "¿Guardar los cambios en «{}»?", de: "Änderungen an „{}“ speichern?", name(&doc()));
     match msg_box(main_h(), &ask, MB_YESNOCANCEL | MB_ICONQUESTION) {
         IDYES => save(false),
         IDNO => true,
@@ -71,7 +95,6 @@ pub(super) fn close_tab() {
         DestroyWindow(d.edit as HWND);
         DestroyWindow(d.tab as HWND);
     }
-    layout();
     switch(cur);
     unsafe { KillTimer(main_h(), SAVE_TIMER) };
     persist_session();
@@ -124,7 +147,7 @@ pub(super) fn save(ask: bool) -> bool {
                             let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
                             compare_view(main, &name(&d), &norm(&old), &norm(&text(d.edit as HWND)));
                         } else {
-                            info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", uk: "{}: це не текстовий файл", es: "{}: no es un archivo de texto", name(&d)));
+                            info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", uk: "{}: це не текстовий файл", es: "{}: no es un archivo de texto", de: "{}: keine Textdatei", name(&d)));
                         }
                         return false;
                     }
@@ -145,7 +168,7 @@ pub(super) fn save(ask: bool) -> bool {
     let bytes = match encode(&s, d.enc) {
         Some(b) => b,
         None => {
-            if !confirm(main, t!("Часть символов не помещается в кодировку ANSI. Сохранить в UTF-8?", "Some characters do not fit the ANSI code page. Save as UTF-8?", tw: "部分字元無法以 ANSI 編碼儲存。要改存為 UTF-8 嗎？", uk: "Частина символів не вміщується в кодування ANSI. Зберегти в UTF-8?", es: "Algunos caracteres no caben en la página de códigos ANSI. ¿Guardar como UTF-8?")) {
+            if !confirm(main, t!("Часть символов не помещается в кодировку ANSI. Сохранить в UTF-8?", "Some characters do not fit the ANSI code page. Save as UTF-8?", tw: "部分字元無法以 ANSI 編碼儲存。要改存為 UTF-8 嗎？", uk: "Частина символів не вміщується в кодування ANSI. Зберегти в UTF-8?", es: "Algunos caracteres no caben en la página de códigos ANSI. ¿Guardar como UTF-8?", de: "Einige Zeichen passen nicht in die ANSI-Codepage. Als UTF-8 speichern?")) {
                 return false;
             }
             d.enc = Enc::Utf8;
@@ -249,10 +272,10 @@ pub(super) fn open(p: PathBuf) {
     let Some((s, enc)) = decode(&bytes) else {
         if let Some(preview) = nul_preview(&bytes) {
             let file = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
-            let title = tf!("Только чтение (␀ = NUL) - {file}", "Read-only preview (␀ = NUL) - {file}", tw: "唯讀預覽（␀ = NUL） - {file}", uk: "Лише читання (␀ = NUL) - {file}", es: "Vista previa de solo lectura (␀ = NUL) - {file}");
+            let title = tf!("Только чтение (␀ = NUL) - {file}", "Read-only preview (␀ = NUL) - {file}", tw: "唯讀預覽（␀ = NUL） - {file}", uk: "Лише читання (␀ = NUL) - {file}", es: "Vista previa de solo lectura (␀ = NUL) - {file}", de: "Schreibgeschützte Vorschau (␀ = NUL) - {file}");
             return read_only_view(main, &title, &preview);
         }
-        return info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", uk: "{}: це не текстовий файл", es: "{}: no es un archivo de texto", p.display()));
+        return info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", uk: "{}: це не текстовий файл", es: "{}: no es un archivo de texto", de: "{}: keine Textdatei", p.display()));
     };
     let d = doc();
     if d.path.is_some() || modified(d.edit as HWND) || !text(d.edit as HWND).is_empty() {

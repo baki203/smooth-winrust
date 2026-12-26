@@ -7,6 +7,10 @@ pub(super) fn search_rect(cw: i32, dpi: i32) -> (RECT, RECT) {
     let p = |n: i32| n * dpi / 96;
     let (l, right) = col(cw, dpi);
     let width = ((right - l) / 2).min(p(320));
+    if winrust_common::style::frosted() {
+        let r = RECT { left: right - width, top: p(54), right, bottom: p(94) };
+        return (r, RECT { left: r.left + p(40), top: p(64), right: right - p(16), bottom: p(85) });
+    }
     let r = RECT { left: right - width, top: p(52), right, bottom: p(84) };
     (r, RECT { left: r.left + p(34), top: p(58), right: right - p(8), bottom: p(79) })
 }
@@ -20,6 +24,7 @@ pub(super) unsafe fn open_app_search(hwnd: HWND) {
         let style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32;
         let ed = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), style, e.left, e.top, e.right - e.left, e.bottom - e.top, hwnd, APP_SEARCH as HMENU, GetModuleHandleW(null()), null());
         if ed.is_null() { return; }
+        if winrust_common::style::frosted() { winrust_common::glass::child::edit(ed); }
         SendMessageW(ed, WM_SETFONT, font as usize, 0);
         SendMessageW(ed, EM_LIMITTEXT, 256, 0);
         EDIT_PROC.store(SetWindowLongPtrW(ed, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);

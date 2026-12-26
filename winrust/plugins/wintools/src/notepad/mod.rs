@@ -28,6 +28,10 @@ pub fn run(path: Option<PathBuf>) {
     let owns = _session_lock.is_some();
     OWNS_SESSION.set(owns);
     let h = window("wintools-notepad", "", 860, 600, proc, MAIN, 0);
+    unsafe {
+        use winrust_common::glass::frame::{Dress, adopt};
+        adopt(h, Dress { own_title: true, taken: Some(state::title_taken), ..Default::default() }); // the tabs are the title
+    }
     let restored = owns && session_enabled() && restore_session();
     if !restored {
         // Keep a failed restore's session.tsv untouched until the user edits, opens or saves.
@@ -64,7 +68,7 @@ pub fn run(path: Option<PathBuf>) {
 mod tests {
     use super::codec::{Enc, decode, encode, nul_preview, replace_all};
     use super::conflict::{Change, diff};
-    use super::state::Doc;
+    use super::state::{Doc, first_line, fit};
     use std::path::PathBuf;
     use super::tabs::{norm_key, same_key};
 
@@ -109,10 +113,25 @@ mod tests {
     #[test]
     fn cloning_a_tab_shares_its_disk_bytes_instead_of_copying_them() {
         let bytes = vec![b'x'; 1 << 20];
-        let d = Doc { edit: 0, tab: 0, path: None, enc: Enc::Utf8, lf: false, disk: Some(bytes.clone().into()), text_id: 0, base_id: 0 };
+        let d = Doc { edit: 0, tab: 0, path: None, enc: Enc::Utf8, lf: false, disk: Some(bytes.clone().into()), text_id: 0, base_id: 0, wait: None, first: "".into() };
         let copy = d.clone();
         assert!(std::rc::Rc::ptr_eq(d.disk.as_ref().unwrap(), copy.disk.as_ref().unwrap()));
         assert_eq!(copy.disk.as_deref(), Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn tabs_stay_wide_enough_to_read_and_the_rest_waits_outside() {
+        assert_eq!(fit(1, 700, 140, 220), (220, 1));
+        assert_eq!(fit(5, 700, 140, 220), (140, 5));
+        assert_eq!(fit(43, 700, 140, 220), (140, 5));
+        assert_eq!(fit(43, 60, 140, 220), (60, 1)); // a very narrow window still has one
+    }
+
+    #[test]
+    fn a_tab_without_a_file_is_named_after_its_first_line() {
+        assert_eq!(&*first_line("\r\n  \n  Einkauf Samstag \nBrot"), "Einkauf Samstag");
+        assert_eq!(first_line(&"ä".repeat(90)).chars().count(), 40);
+        assert_eq!(&*first_line(" \n"), "");
     }
 
     #[test]

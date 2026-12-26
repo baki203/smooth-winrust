@@ -17,6 +17,7 @@ pub(super) struct Fx {
     jump: bool, // the next frame shows the scroll position at once, see `jump`
     wheel: f32, // the part of a wheel step smaller than a pixel
     moving: bool,
+    rows: bool, // of what moves, nothing is outside the page
     dt: f32,
     still: bool, // Windows' "animation effects" are off
 }
@@ -40,7 +41,7 @@ impl Fx {
         let now = Instant::now();
         self.dt = frame::step_dt(self.frame.map(|f| (now - f).as_secs_f32()), refresh_hz);
         self.frame = Some(now);
-        self.moving = false;
+        (self.moving, self.rows) = (false, true);
         self.still = !winrust_common::motion::enabled();
         self.shown.get_or_insert(now);
     }
@@ -50,6 +51,10 @@ impl Fx {
     }
     pub(super) fn moving(&self) -> bool {
         self.moving
+    }
+    /// The next frame needs the page only, not the title and the sidebar.
+    pub(super) fn only_rows(&self) -> bool {
+        self.moving && self.rows
     }
     fn step(&mut self, v: f32, target: f32, speed: f32) -> f32 {
         let n = if self.still { target } else { approach(v, target, self.dt, speed) };
@@ -81,6 +86,7 @@ impl Fx {
     }
     pub(super) fn back(&mut self) -> f32 {
         self.back = self.step(self.back, self.back_hover as u8 as f32, 16.0);
+        self.rows &= self.back == self.back_hover as u8 as f32;
         self.back
     }
     /// Where the knob of switch `i` is, 0 (off) .. 1 (on).

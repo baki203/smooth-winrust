@@ -102,6 +102,9 @@ pub unsafe fn submenu(m: HMENU, glyph: &'static str, label: &str, sub: HMENU) {
     insert(m, 0, label, glyph, false, false, sub);
 }
 
+/// What Windows fills the menu with before its rows are drawn: nothing at all on glass, where black without opacity is clear.
+fn ground() -> u32 { if crate::ui::frosted() { 0 } else { pal().bg } }
+
 /// Shows the menu at the pointer and returns the picked id (0: none). Destroys the menu.
 pub unsafe fn track(h: HWND, m: HMENU) -> i32 {
     track_at(h, m, None)
@@ -109,7 +112,7 @@ pub unsafe fn track(h: HWND, m: HMENU) -> i32 {
 
 pub unsafe fn track_at(h: HWND, m: HMENU, at: Option<POINT>) -> i32 {
     chrome::prepare(m);
-    let bg = CreateSolidBrush(pal().bg);
+    let bg = CreateSolidBrush(ground());
     let mut info: MENUINFO = std::mem::zeroed();
     info.cbSize = size_of::<MENUINFO>() as u32;
     info.fMask = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
@@ -142,7 +145,7 @@ impl Popup {
     pub fn new(menu: HMENU) -> Self { Self { menu, brush: None } }
 
     pub unsafe fn apply_shell_theme(&mut self) {
-        let bg = CreateSolidBrush(pal().bg);
+        let bg = CreateSolidBrush(ground());
         if bg.is_null() { return; }
         let info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
@@ -299,7 +302,8 @@ mod tests {
                 assert_eq!(crate::ui::sc(34), 68);
                 measure()
             });
-            assert_eq!((owner.1, secondary.1), (68, 34));
+            let row = if winrust_common::style::frosted() { 40 } else { 34 }; // the style this PC is set to
+            assert_eq!((owner.1, secondary.1), (row * 2, row));
             assert_eq!(measure(), owner);
             assert!(owner.0 - 152 > secondary.0 - 76); // measured label, excluding row padding
             DestroyMenu(menu);

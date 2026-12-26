@@ -12,10 +12,13 @@ pub(crate) enum Part { Chrome, Nav, Status, HeaderGap }
 type Look = (i32, i32, u32, Style, u32, u32);
 thread_local! { static KEPT: [(Cell<Option<Look>>, BackBuffer); 4] = const { [const { (Cell::new(None), BackBuffer::new()) }; 4] }; }
 
+/// The style has one colour behind everything: what lies on it can be moved.
+pub(crate) fn plain(s: Style) -> bool { s.glows().is_none() && !matches!(s, Style::Road | Style::Ruby) }
+
 /// The style's picture over `r`, which the caller filled with the window's colour; most styles have none.
 pub(crate) unsafe fn backdrop(dc: HDC, r: RECT, part: Part) {
     let (wd, ht, s) = (r.right - r.left, r.bottom - r.top, style());
-    if wd <= 0 || ht <= 0 || s.glows().is_none() && !matches!(s, Style::Road | Style::Ruby) { return; }
+    if wd <= 0 || ht <= 0 || plain(s) { return; }
     KEPT.with(|kept| {
         let (look, pic) = &kept[part as usize];
         let now = (wd, ht, scale().to_bits(), s, pal().bg, pal().accent);

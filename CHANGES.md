@@ -17,6 +17,13 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 - Unpacks ZIP files and deletes folders on several threads. Deleting no longer runs with background disk priority.
 - Settings opens without asking for the power mode first, which took half of its start.
 - Keeps the next folder window ready, hidden and empty. `RX_STANDBY=0` in the environment switches that off.
+- Has a glass style with 15 kinds, one of them in the colours of the wallpaper, for all its windows, menus and dialogs. Off by default: round corners and a light edge for the windows of other programs. Games are left alone.
+- Glides when it scrolls, at the rate of the screen, and paints only the part that came into view.
+- Remembers where each window was closed and how large it was.
+- Notepad reads the text of a restored tab when it is shown. The tabs keep a readable width, turn with the wheel and are listed in a menu.
+- The photo viewer has a full screen without title and bars.
+- The Task Manager shows its first picture before the slow counters are asked.
+- Gives back the memory that idle parts of Windows' old shell hold.
 - Has the styles Lagoon and Sakura already, taken from WinRust's development version (commit `004cd38`).
 - Updates itself from this repository, with a signing key of its own. Bug reports go here, too.
 - Builds with the GNU toolchain, too. New commands: `windows-search replace` and `windows-search restore`.

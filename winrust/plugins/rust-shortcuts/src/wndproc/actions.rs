@@ -1,6 +1,6 @@
 use crate::state::*;
 use crate::{APP, wide};
-use std::{mem::zeroed, ptr::null};
+use std::ptr::null;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{ClientToScreen, InvalidateRect},
@@ -65,7 +65,7 @@ pub(super) fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
                     "Conflict: already used by \"{}\" ({})",
                     ja: "競合: 「{}」({}) で使用中",
                     pt: "Conflito: já usado por \"{}\" ({})",
-                    zh: "冲突：已被「{}」({}) 占用", es: "Conflicto: ya lo usa «{}» ({})",
+                    zh: "冲突：已被「{}」({}) 占用", es: "Conflicto: ya lo usa «{}» ({})", de: "Konflikt: schon belegt durch „{}“ ({})",
                     tw: "衝突：已被「{}」({}) 使用", uk: "Конфлікт: уже зайнято дією «{}» ({})",
                     other.label(),
                     other.tool().name()
@@ -86,7 +86,7 @@ pub(super) fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
                     "Saved: {} -> {}",
                     ja: "保存しました: {} -> {}",
                     pt: "Salvo: {} -> {}",
-                    zh: "已保存：{} -> {}", es: "Guardado: {} -> {}",
+                    zh: "已保存：{} -> {}", es: "Guardado: {} -> {}", de: "Gespeichert: {} -> {}",
                     tw: "已儲存：{} -> {}", uk: "Збережено: {} -> {}",
                     act.label(),
                     s.display()
@@ -102,12 +102,13 @@ pub(super) fn apply_shortcut(hwnd: HWND, act: Action, s: Shortcut) {
 
 pub(super) unsafe fn show_row_menu(hwnd: HWND, act: Action, x: i32, y: i32) {
     let m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", es: "Cambiar atajo", tw: "變更快速鍵", uk: "Змінити сполучення клавіш")).as_ptr());
-    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", es: "Desactivar", tw: "停用", uk: "Вимкнути")).as_ptr());
-    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", es: "Restablecer predeterminado", tw: "重設為預設值", uk: "Скинути до типових")).as_ptr());
+    AppendMenuW(m, MF_STRING, 1, wide(t!("Изменить клавишу", "Change shortcut", ja: "ショートカットを変更", pt: "Alterar atalho", zh: "修改快捷键", es: "Cambiar atajo", de: "Tastenkürzel ändern", tw: "變更快速鍵", uk: "Змінити сполучення клавіш")).as_ptr());
+    AppendMenuW(m, MF_STRING, 2, wide(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用快捷键", es: "Desactivar", de: "Aus", tw: "停用", uk: "Вимкнути")).as_ptr());
+    AppendMenuW(m, MF_STRING, 3, wide(t!("Сбросить по умолчанию", "Reset to default", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", es: "Restablecer predeterminado", de: "Auf Standard zurücksetzen", tw: "重設為預設值", uk: "Скинути до типових")).as_ptr());
     let mut pt = POINT { x, y };
+    pt.y += winrust_common::glass::frame::shift(hwnd);
     ClientToScreen(hwnd, &mut pt);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+    let cmd = winrust_common::glass::menu::track(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd);
     DestroyMenu(m);
     match cmd {
         1 => start_recording(hwnd, act),
@@ -135,7 +136,7 @@ pub(super) unsafe fn record_key(hwnd: HWND, act: Action, vk: u32) {
     let s = Shortcut::new(mods, vk);
     if act.global() && !s.valid_global() {
         APP.with_borrow_mut(|a| {
-            a.status = Some((t!("Глобальной клавише нужен модификатор (Win / Ctrl / Alt / Shift)", "A global shortcut needs Win, Ctrl, Alt or Shift", ja: "グローバルショートカットには Win / Ctrl / Alt / Shift が必要です", pt: "Um atalho global precisa de Win, Ctrl, Alt ou Shift", zh: "全局快捷键需要包含 Win / Ctrl / Alt / Shift 修饰键", es: "Un atajo global necesita Win, Ctrl, Alt o Shift", tw: "全域快速鍵必須包含修飾鍵（Win / Ctrl / Alt / Shift）", uk: "Глобальній клавіші потрібен модифікатор (Win / Ctrl / Alt / Shift)").into(), true));
+            a.status = Some((t!("Глобальной клавише нужен модификатор (Win / Ctrl / Alt / Shift)", "A global shortcut needs Win, Ctrl, Alt or Shift", ja: "グローバルショートカットには Win / Ctrl / Alt / Shift が必要です", pt: "Um atalho global precisa de Win, Ctrl, Alt ou Shift", zh: "全局快捷键需要包含 Win / Ctrl / Alt / Shift 修饰键", es: "Un atajo global necesita Win, Ctrl, Alt o Shift", de: "Ein globales Tastenkürzel braucht Win, Strg, Alt oder Umschalt", tw: "全域快速鍵必須包含修飾鍵（Win / Ctrl / Alt / Shift）", uk: "Глобальній клавіші потрібен модифікатор (Win / Ctrl / Alt / Shift)").into(), true));
         });
         InvalidateRect(hwnd, null(), 0);
         return;
@@ -144,14 +145,35 @@ pub(super) unsafe fn record_key(hwnd: HWND, act: Action, vk: u32) {
     apply_shortcut(hwnd, act, s);
 }
 
-pub(super) unsafe fn scroll_list(hwnd: HWND, position: impl FnOnce(i32, i32) -> i32) {
-    let mut rc: RECT = zeroed();
-    GetClientRect(hwnd, &mut rc);
-    APP.with_borrow_mut(|a| {
-        let (page, limit) = scroll_bounds(&visible_items(a), (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32);
-        a.scroll = position(a.scroll, page).clamp(0, limit);
-    });
-    InvalidateRect(hwnd, null(), 0);
+/// Scrolls to `position` (of where the list is and what fits in it); `glide`: softly, else at once.
+pub(super) unsafe fn scroll_list(hwnd: HWND, glide: bool, position: impl FnOnce(i32, i32) -> i32) {
+    use winrust_common::{glass::child, roll};
+    let area = crate::paint::rows_area(hwnd);
+    let mut exact = true;
+    let change = || {
+        let rc = winrust_common::glass::frame::content(hwnd);
+        APP.with_borrow_mut(|a| {
+            let (page, limit) = scroll_bounds(&visible_items(a), (rc.bottom as f64 * 96.0 / a.dpi as f64).round() as i32);
+            let before = a.scroll;
+            a.scroll = position(before, page).clamp(0, limit);
+            let by = (before - a.scroll) * a.dpi;
+            exact = by % 96 == 0;
+            by / 96
+        })
+    };
+    if glide {
+        roll::glide(hwnd, area, change, |to, part| {
+            let (items, info) = crate::paint::scroll_info(hwnd);
+            child::part(hwnd, to, part, |dc| crate::paint::whole(hwnd, dc, &items, &info));
+        });
+    } else {
+        roll::shift(hwnd, &area, change());
+    }
+    if !exact { InvalidateRect(hwnd, &area, 0); } // rows between two pixels: painted anew where they stop
+    // the thumb beside them, or Windows' own scrollbar
+    let mut all: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut all);
+    InvalidateRect(hwnd, &RECT { left: area.right, ..all }, 0);
 }
 
 pub(super) unsafe fn reload_state(hwnd: HWND) {

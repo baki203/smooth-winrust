@@ -20,41 +20,12 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     winrust_common::style::finish(dc, r, c, rad);
 }
 
+/// On glass a control is as round as it is high, a panel has a card's corners (`rad` is the diameter).
+fn glass_round(rad: i32, h: i32) -> i32 { if rad <= 0 { 0 } else if h <= sc(64) { h } else { sc(2 * winrust_common::style::ROUND.card) } }
+
 unsafe fn fill_flat(dc: HDC, r: RECT, c: u32, rad: i32) {
-    let rad = if winrust_common::style::style().square() { 0 } else { rad };
-    use windows_sys::Win32::Graphics::GdiPlus::*;
-    let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-    if wd <= 0.0 || ht <= 0.0 { return; }
-    let mut g: *mut GpGraphics = ptr::null_mut();
-    if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
-        let b = CreateSolidBrush(c);
-        if rad <= 0 {
-            FillRect(dc, &r, b);
-        } else {
-            let (ob, op) = (SelectObject(dc, b), SelectObject(dc, GetStockObject(NULL_PEN)));
-            RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, rad, rad);
-            SelectObject(dc, ob);
-            SelectObject(dc, op);
-        }
-        DeleteObject(b);
-        return;
-    }
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf); // pixel i spans [i, i+1): straight edges stay crisp
-    let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(wd).min(ht));
-    let mut path: *mut GpPath = ptr::null_mut();
-    GdipCreatePath(FillModeAlternate, &mut path);
-    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-    GdipAddPathArc(path, x + wd - d, y, d, d, 270.0, 90.0);
-    GdipAddPathArc(path, x + wd - d, y + ht - d, d, d, 0.0, 90.0);
-    GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
-    GdipClosePathFigure(path);
-    let mut br: *mut GpSolidFill = ptr::null_mut();
-    GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
-    GdipFillPath(g, br as *mut GpBrush, path);
-    GdipDeleteBrush(br as *mut GpBrush);
-    GdipDeletePath(path);
-    GdipDeleteGraphics(g);
+    let rad = if winrust_common::style::style().square() { 0 } else if frosted() { glass_round(rad, r.bottom - r.top) } else { rad };
+    winrust_common::glass::round::fill(dc, r, c, rad);
 }
 
 pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
@@ -103,9 +74,10 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
     let hot = HOT.get();
-    let (f_txt, f_glyph, f_small, f_chip) = (kept_font(13, 400, ui_face()) as HFONT, kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, ui_face()) as HFONT);
+    let (f_txt, f_glyph, f_small, f_chip) = (kept_font(body_px(), body_weight(), ui_face()) as HFONT, kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, ui_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
 
+    let glass = frosted();
     // tabs
     let drag = TABDRAG.get().filter(|d| d.moved);
     for (i, t) in l.tabs.iter().enumerate() {
@@ -115,10 +87,18 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
         let base = mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.35 * p);
         let (picked, pulled) = drag.map_or((false, false), |d| (d.from == i, d.from == i && d.outside && (l.tabs.len() > 1 || !d.target.is_null())));
         // the dragged tab is dimmed in its old place (or lit while it is being pulled out into a new window)
-        fill(dc, *t, if pulled { mix(base, pal().accent, 0.45) } else if picked { mix(base, pal().bg, 0.55) } else { base }, sc(8));
-        if ta > 0.01 { fill(dc, rc(t.left + (t.right - t.left) / 2 - sc(12), t.bottom - sc(3), t.left + (t.right - t.left) / 2 + sc(12), t.bottom), mix(pal().active, pal().accent, ta), sc(3)); }
+        if !glass || l.tabs.len() > 1 || picked || pulled { fill(dc, *t, if pulled { mix(base, pal().accent, 0.45) } else if picked { mix(base, pal().bg, 0.55) } else { base }, sc(8)); }
+        if ta > 0.01 && !glass { fill(dc, rc(t.left + (t.right - t.left) / 2 - sc(12), t.bottom - sc(3), t.left + (t.right - t.left) / 2 + sc(12), t.bottom), mix(pal().active, pal().accent, ta), sc(3)); }
+        let mut from = t.left + sc(14);
         SelectObject(dc, f_txt);
-        text(dc, &labels[i], rc(t.left + sc(14), t.top, t.right - sc(if labels.len() > 1 { 30 } else { 10 }), t.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
+        if glass {
+            // the folder's symbol, and the only tab as the window's title
+            SelectObject(dc, kept_font(18, 400, winrust_common::style::icon_face()) as HFONT);
+            text(dc, "\u{E8B7}", rc(t.left + sc(12), t.top, t.left + sc(30), t.bottom), pal().text, DT_CENTER);
+            from = t.left + sc(if labels.len() > 1 { 38 } else { 42 });
+            SelectObject(dc, if labels.len() > 1 { f_txt } else { kept_font(16, 600, ui_face()) as HFONT });
+        }
+        text(dc, &labels[i], rc(from, t.top, t.right - sc(if labels.len() > 1 { 30 } else { 10 }), t.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
         if labels.len() > 1 && (on || th > 0.05) {
             let c = l.close[i];
             glow(dc, CLOSE + i as i32, c, mix(pal().bg, pal().active, ta), pal().hover, sc(6), hot == CLOSE + i as i32);
@@ -157,8 +137,21 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
 
     // toolbar buttons
     SelectObject(dc, f_glyph);
-    for (k, r, g, enabled) in [(BACK, l.back, "\u{E72B}", can_back), (FWD, l.fwd, "\u{E72A}", can_fwd), (UP, l.up, "\u{E74A}", true), (RELOAD, l.reload, "\u{E72C}", true), (SEARCH, l.search, "\u{E721}", true), (VIEW, l.view, if thumbs { "\u{E80A}" } else { "\u{E8FD}" }, true), (MORE, l.more, "\u{E712}", true)] {
-        if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(8), hot == k); }
+    let search = search_pill(&l);
+    let search_field = glass && search.left == l.search.left;
+    for (k, r, g, enabled) in [(BACK, l.back, "\u{E72B}", can_back), (FWD, l.fwd, "\u{E72A}", can_fwd), (UP, l.up, "\u{E74A}", true), (RELOAD, l.reload, "\u{E72C}", true), (SEARCH, l.search, "\u{E721}", true), (VIEW, l.view, if thumbs { "\u{E80A}" } else { "\u{E8FD}" }, true), (MORE, l.more, "\u{E712}", true)].into_iter().filter(|b| b.1.right > b.1.left) {
+        let filled = glass && (matches!(k, BACK | FWD | UP) || k == SEARCH);
+        if filled { fill(dc, r, pill(), sc(8)); }
+        if enabled { glow(dc, k, r, if filled { pill() } else { pal().bg }, if filled { pal().active } else { pal().hover }, sc(8), hot == k); }
+        if k == SEARCH && search_field {
+            text(dc, g, rc(r.left + sc(16), r.top, r.left + sc(32), r.bottom), pal().dim, DT_CENTER);
+            if !asking() {
+                SelectObject(dc, f_txt);
+                text(dc, tip_text(SEARCH), rc(r.left + sc(44), r.top, r.right - sc(12), r.bottom), pal().dim, DT_LEFT);
+                SelectObject(dc, f_glyph);
+            }
+            continue;
+        }
         text(dc, g, r, if enabled { pal().text } else { off() }, DT_CENTER);
     }
     // the details pane toggle: lit while the pane is shown
@@ -172,7 +165,9 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     if l.new.right > l.new.left {
         glow(dc, NEW, l.new, pal().bg, pal().hover, sc(8), hot == NEW);
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E710}", rc(l.new.left + sc(10), l.new.top, l.new.left + sc(26), l.new.bottom), pal().text, DT_CENTER);
+        text(dc, "\u{E710}", if glass { l.new } else { rc(l.new.left + sc(10), l.new.top, l.new.left + sc(26), l.new.bottom) }, pal().text, DT_CENTER);
+    }
+    if l.new.right > l.new.left && !glass {
         SelectObject(dc, f_txt);
         text(dc, new_label(), rc(l.new.left + sc(30), l.new.top, l.new.right - sc(20), l.new.bottom), pal().text, DT_LEFT);
         SelectObject(dc, f_small);
@@ -180,7 +175,7 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
         SelectObject(dc, f_glyph);
     }
 
-    for (i, r) in l.cmds.iter().enumerate() {
+    for (i, r) in l.cmds.iter().enumerate().filter(|(_, r)| r.right > r.left) {
         glow(dc, CMD + i as i32, *r, pal().bg, pal().hover, sc(8), hot == CMD + i as i32);
         text(dc, CMD_GLYPHS[i], *r, pal().text, DT_CENTER);
     }
@@ -188,11 +183,12 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     // address pill: accent outline while it is being edited
     let focused = !edit.is_null() && GetFocus() == edit;
     let f = hv(2000, focused);
-    fill(dc, l.pill, mix(pal().line, pal().accent, f), sc(18));
+    fill(dc, if asking() { search } else { l.pill }, mix(if glass { pill() } else { pal().line }, pal().accent, f), sc(18));
+    if search_field && asking() { fill(dc, rc(search.left + 1, search.top + 1, search.right - 1, search.bottom - 1), pill(), sc(17)); }
     fill(dc, rc(l.pill.left + 1, l.pill.top + 1, l.pill.right - 1, l.pill.bottom - 1), pill(), sc(17));
     SelectObject(dc, f_glyph);
     let searching = SEARCHING.with_borrow(|s| s.clone());
-    text(dc, if recent() && !asking() { "\u{E823}" } else if searching.is_some() || asking() { "\u{E721}" } else { "\u{E838}" }, rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+    if !glass || searching.is_some() || asking() || recent() { text(dc, if recent() && !asking() { "\u{E823}" } else if searching.is_some() || asking() { "\u{E721}" } else { "\u{E838}" }, rc(if asking() { search.left } else { l.pill.left } + sc(10), l.pill.top, if asking() { search.left } else { l.pill.left } + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER); }
     let sr = if let Some((chip_label, chip_w)) = scope_chip_metrics(hwnd, &dir) {
         let sr = rc((l.pill.right - sc(6) - chip_w).max(l.pill.left + sc(44)), l.pill.top + sc(5), l.pill.right - sc(6), l.pill.bottom - sc(5));
         SCOPE_RECT.set(sr);
@@ -209,8 +205,8 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     };
     // not being edited: the path as clickable parts, like Windows 11 Explorer ("C: > Users > me"); the edit box is hidden
     let mut crumbs = vec![];
-    if !focused {
-        let (x0, x1) = (l.pill.left + sc(40), if sr.right > sr.left { sr.left - sc(8) } else { l.pill.right - sc(12) });
+    if !focused || asking() && search_field {
+        let (x0, x1) = (l.pill.left + sc(if glass && searching.is_none() { 8 } else { 40 }), if sr.right > sr.left { sr.left - sc(8) } else { l.pill.right - sc(12) });
         let (t, b) = (l.pill.top + sc(5), l.pill.bottom - sc(5));
         if let Some(q) = &searching {
             SelectObject(dc, f_txt);
@@ -246,7 +242,7 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     }
     CRUMBS.set(crumbs);
 
-    fill(dc, rc(0, cr.bottom - 1, cr.right, cr.bottom), pal().line, 0); // hairline under the chrome
+    if !glass { fill(dc, rc(0, cr.bottom - 1, cr.right, cr.bottom), pal().line, 0); } // hairline under the chrome
     FRAME.with(|f| f.show(wdc, &cr));
     SelectObject(dc, of);
     if BUSY.get() { winrust_common::frames::next(hwnd, 4); } else { KillTimer(hwnd, 4); }

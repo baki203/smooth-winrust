@@ -55,13 +55,16 @@ pub(crate) fn tip_pos(anchor: RECT, (tw, th): (i32, i32), area: RECT, gap: i32) 
 
 unsafe extern "system" fn tip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m != WM_PAINT { return DefWindowProcW(h, m, wp, lp); }
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let dc = BeginPaint(h, &mut ps);
+    winrust_common::glass::child::paint(h, |dc| tip_paint(h, dc));
+    0
+}
+
+unsafe fn tip_paint(h: HWND, dc: HDC) {
     let mut r: RECT = std::mem::zeroed();
     GetClientRect(h, &mut r);
-    fill(dc, r, pal().line, sc(8));
-    fill(dc, rc(1, 1, r.right - 1, r.bottom - 1), pal().bg, sc(7));
-    let f = font(12, 400, ui_face()) as HFONT;
+    if !frosted() { fill(dc, r, pal().line, sc(8)); }
+    if !frosted() { fill(dc, rc(1, 1, r.right - 1, r.bottom - 1), pal().bg, sc(7)); }
+    let f = font(tip_px(), 400, ui_face()) as HFONT;
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, pal().text); // the tip follows the current style, so its label stays readable in dark and light themes
@@ -69,8 +72,6 @@ unsafe extern "system" fn tip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     TIPTEXT.with_borrow(|s| { DrawTextW(dc, w(s).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK); });
     SelectObject(dc, of);
     DeleteObject(f);
-    EndPaint(h, &ps);
-    0
 }
 
 pub(crate) unsafe fn hide_tip(hwnd: HWND) {
@@ -78,6 +79,12 @@ pub(crate) unsafe fn hide_tip(hwnd: HWND) {
     let tw = TIPWND.get() as HWND;
     if !tw.is_null() && IsWindowVisible(tw) != 0 { ShowWindow(tw, SW_HIDE); }
 }
+
+unsafe fn tip_shape(tw: HWND, w: i32, h: i32) {
+    SetWindowRgn(tw, if frosted() { ptr::null_mut() } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, sc(8), sc(8)) }, 1);
+    winrust_common::glass::dress_as(tw, winrust_common::glass::Kind::Tip);
+}
+fn tip_px() -> i32 { if frosted() { 13 } else { 12 } }
 
 /// Shows the tooltip of toolbar element `k` right under its button.
 pub(crate) unsafe fn show_tip(hwnd: HWND, k: i32) {
@@ -99,7 +106,7 @@ pub(crate) unsafe fn show_tip(hwnd: HWND, k: i32) {
     if tw.is_null() { return; }
     // measure the text at 12 px, the same font the painter uses
     let dc = GetDC(tw);
-    let f = font(12, 400, ui_face()) as HFONT;
+    let f = font(tip_px(), 400, ui_face()) as HFONT;
     let of = SelectObject(dc, f);
     let mut tr = rc(0, 0, 0, 0);
     DrawTextW(dc, w(text).as_ptr(), -1, &mut tr, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
@@ -120,7 +127,7 @@ pub(crate) unsafe fn show_tip(hwnd: HWND, k: i32) {
     };
     let (x, y) = tip_pos(anchor, (t_w, t_h), area, sc(TIP_GAP));
     TIPTEXT.replace(text.to_owned());
-    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, t_w + 1, t_h + 1, sc(8), sc(8)), 1);
+    tip_shape(tw, t_w, t_h);
     SetWindowPos(tw, HWND_TOPMOST, x, y, t_w, t_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, ptr::null(), 1);
 }
@@ -140,7 +147,7 @@ pub(crate) unsafe fn show_drag_hint(hwnd: HWND, x: i32, y: i32, text: &str) {
     let fresh = TIPTEXT.with_borrow(|s| s.as_str() != text);
     if fresh {
         let dc = GetDC(tw);
-        let f = font(12, 400, ui_face()) as HFONT;
+        let f = font(tip_px(), 400, ui_face()) as HFONT;
         let of = SelectObject(dc, f);
         let mut tr = rc(0, 0, 0, 0);
         DrawTextW(dc, w(text).as_ptr(), -1, &mut tr, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
@@ -150,7 +157,7 @@ pub(crate) unsafe fn show_drag_hint(hwnd: HWND, x: i32, y: i32, text: &str) {
         let (t_w, t_h) = (tr.right + sc(20), tr.bottom + sc(10));
         TIPSIZE.set((t_w, t_h));
         TIPTEXT.replace(text.to_owned());
-        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, t_w + 1, t_h + 1, sc(8), sc(8)), 1);
+        tip_shape(tw, t_w, t_h);
         InvalidateRect(tw, ptr::null(), 1);
     }
     let (t_w, t_h) = TIPSIZE.get();

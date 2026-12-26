@@ -35,6 +35,7 @@ impl Data {
             self.net = net::drain().into_iter().map(|(pid, (rx, tx))| (pid, (rx + tx) as f64 / dt)).collect();
         }
         self.sample = sample;
+        self.counted = self.warm.is_none();
         self.meminfo = perf::mem_info();
         // один запрос к ядру на такт: из него и доля драйверов, и загрузка каждого процессора с временем ядра
         // общая загрузка берётся из тех же счётчиков, что и по процессорам и время ядра: иначе общий график и плитки

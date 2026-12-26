@@ -27,7 +27,7 @@ fn buttons(cw: i32, dpi: i32) -> [(u32, RECT); 3] {
 
 /// The right end of what may stand beside the caption buttons (device px).
 pub(super) fn title_right(cw: i32, dpi: i32) -> i32 {
-    cw - (BTN_W * 3 + 10) * dpi / 96
+    cw - if winrust_common::style::frosted() { 160 } else { BTN_W * 3 + 10 } * dpi / 96
 }
 
 fn within(r: &RECT, x: i32, y: i32) -> bool {
@@ -74,11 +74,18 @@ fn hit_at(a: &App, x: i32, y: i32, cw: i32, zoomed: bool) -> u32 {
         return HTTOP;
     }
     let free = if x < p(SIDE) {
-        y < p(sidebar::SEARCH.0 - 6) && !within(&sidebar::logo(a.dpi), x, y)
+        y < p(sidebar::search_at().0 - 6) && !within(&sidebar::logo(a.dpi), x, y)
     } else {
         y < p(HEAD) && !(show_back(a) && within(&back_rect(cw, a.dpi), x, y)) && !(!a.home && a.page == APPS_PAGE && within(&search_rect(cw, a.dpi).0, x, y))
     };
     if free { HTCAPTION } else { HTCLIENT }
+}
+
+/// For the Glass style's own title row: whether the page has a control at `pt`.
+pub(super) fn taken(hwnd: HWND, pt: POINT) -> bool {
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    APP.with(|a| a.try_borrow().is_ok_and(|a| hit_at(&a, pt.x, pt.y, rc.right, true) == HTCLIENT))
 }
 
 /// The messages of the frame; None leaves the message to the window procedure.
@@ -89,6 +96,11 @@ pub(super) unsafe fn message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Op
             unsafe { InvalidateRect(hwnd, null(), 0) };
         }
     };
+    // on glass the frame is `glass::frame`'s; the strip above the page still moves the window
+    if winrust_common::glass::frame::top(hwnd) != 0 && !matches!(msg, WM_NCHITTEST | WM_GETMINMAXINFO) {
+        if msg == WM_NCLBUTTONDOWN && APP.with_borrow_mut(|a| a.pick.take().is_some()) { unsafe { InvalidateRect(hwnd, null(), 0) }; }
+        return None;
+    }
     unsafe {
         match msg {
             WM_NCCALCSIZE => Some(calc_size(hwnd, wp, lp)),

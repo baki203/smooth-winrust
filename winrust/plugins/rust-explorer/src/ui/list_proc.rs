@@ -59,9 +59,9 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
     }
     if m == WM_CTLCOLOREDIT {
         let dc = wp as HDC;
-        SetTextColor(dc, pal().text);
-        SetBkColor(dc, pill());
-        if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(pill()) as isize); }
+        SetTextColor(dc, winrust_common::glass::raw(pal().text));
+        SetBkColor(dc, field_bg());
+        if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(field_bg()) as isize); }
         return BRUSH.get();
     }
     if m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK || m == WM_LBUTTONUP {
@@ -136,14 +136,22 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
                     let b = CreateSolidBrush(pal().bg); // the bar behind the columns too
                     FillRect(nm.hdc, &nm.rc, b);
                     DeleteObject(b);
-                    CDRF_NOTIFYITEMDRAW as isize
+                    (CDRF_NOTIFYITEMDRAW | if frosted() { CDRF_NOTIFYPOSTPAINT } else { 0 }) as isize
+                }
+                CDDS_POSTPAINT if frosted() => {
+                    // the theme paints its own colour right of the last column
+                    let (mut all, mut last): (RECT, RECT) = Default::default();
+                    GetClientRect(hdr, &mut all);
+                    SendMessageW(hdr, HDM_GETITEMRECT, 3, &mut last as *mut _ as isize);
+                    fill(nm.hdc, rc(last.right, 0, all.right, all.bottom), pal().bg, 0);
+                    CDRF_DODEFAULT as isize
                 }
                 CDDS_ITEMPREPAINT => {
                     let (dc, r, i) = (nm.hdc, nm.rc, nm.dwItemSpec);
                     let b = CreateSolidBrush(pal().bg);
                     FillRect(dc, &r, b);
                     DeleteObject(b);
-                    fill(dc, rc(r.right - 1, r.top + sc(8), r.right, r.bottom - sc(8)), pal().line, 0);
+                    if !frosted() { fill(dc, rc(r.right - 1, r.top + sc(8), r.right, r.bottom - sc(8)), pal().line, 0); }
                     let mut buf = [0u16; 128];
                     let mut it: HDITEMW = std::mem::zeroed();
                     it.mask = HDI_TEXT;
@@ -153,10 +161,10 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
                     let drives = ST.with(|s| s.try_borrow().is_ok_and(|s| this_pc(&s.dir))) && !searching();
                     let sorted = !drives && SORT_COL.load(Relaxed) == i;
                     let arrow = if !sorted { "" } else if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" };
-                    let f = font(13, if sorted { 600 } else { 400 }, ui_face()) as HFONT;
+                    let f = font(body_px(), if sorted { 600 } else { body_weight() }, ui_face()) as HFONT;
                     let of = SelectObject(dc, f);
                     SetBkMode(dc, TRANSPARENT as i32);
-                    text(dc, &format!("{}{arrow}", wstr(buf.as_ptr())), rc(r.left + sc(10), r.top, r.right - sc(12), r.bottom), if sorted { pal().text } else { pal().dim }, DT_LEFT);
+                    text(dc, &format!("{}{arrow}", wstr(buf.as_ptr())), rc(r.left + sc(if frosted() && i == 0 { 48 } else { 10 }), r.top, r.right - sc(if frosted() && i == 3 { 24 } else { 12 }), r.bottom), if sorted { pal().text } else { pal().dim }, if frosted() && i == 3 { DT_RIGHT } else { DT_LEFT });
                     SelectObject(dc, of);
                     DeleteObject(f);
                     CDRF_SKIPDEFAULT as isize

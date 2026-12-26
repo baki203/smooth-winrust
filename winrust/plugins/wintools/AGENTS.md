@@ -14,6 +14,7 @@ registry. Do not run those paths to try a change; test pure logic only. Every re
 | `main.rs` | argument dispatch; tool order = icon resource ids in `app.rc` |
 | `gui/` | the Win32 wrappers every tool uses: window, controls (`controls.rs`), dialogs (`dialogs.rs`) |
 | `theme/`, `anim.rs`, `draw.rs`, `look_order.rs` | painting in the style from `common::style` (`theme/mod.rs`, `theme/paint.rs`); motion; hand-painted surfaces; RichEdit look order |
+| `gui/bar.rs`, `theme/rows.rs`, `theme/messages.rs` | Glass style: the menus as buttons and the fields of a window; rows of lists and trees, choice boxes; what every themed window answers |
 | `notepad/`, `richedit.rs` | tabbed RichEdit editor (`mod.rs`, `actions.rs`, `codec.rs`, `conflict.rs`, `state.rs`, `tabs.rs`) and the declarations `windows-sys` lacks |
 | `calc/` | standard, scientific, programmer, converter (`mod.rs`, `eval.rs`, `num.rs`: whole numbers kept exact, `ui.rs`) |
 | `regedit/`, `regsearch.rs`, `regperm.rs` | registry editor (`mod.rs`, `ops.rs`, `value.rs`, `multi.rs`), search, permissions |

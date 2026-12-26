@@ -65,7 +65,7 @@ pub unsafe fn fit_columns(list: HWND) {
 }
 
 /// The list's client width already excludes the scrollbar. Leave the margin between it and the last divider.
-pub(crate) fn columns_right(client_width: i32) -> i32 { (client_width - sc(LIST_MARGIN)).max(0) }
+pub(crate) fn columns_right(client_width: i32) -> i32 { (client_width - list_margin()).max(0) }
 
 /// Fits the browser list's columns to its width: Name takes what the other three leave; the other three never get
 /// narrower than the header and widest value they must show, and the user can make them wider by dragging.
@@ -168,7 +168,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
     let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
     if hdr.is_null() { return; }
     let dc = GetDC(list);
-    let (f_reg, f_bold) = (list_fonts().1 as HFONT, font(13, 600, ui_face()) as HFONT); // the detail font is cached
+    let (f_reg, f_bold) = (list_fonts().1 as HFONT, font(body_px(), 600, ui_face()) as HFONT); // the detail font is cached
     let search = searching();
     let drives = ST.with_borrow(|st| this_pc(&st.dir)) && !search;
     let sorted = if drives { 4 } else { SORT_COL.load(Relaxed).min(3) }; // This PC draws no sort arrow
@@ -184,7 +184,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
         let mut label = wstr(buf.as_ptr());
         if sorted == i { label.push_str(if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" }); }
         let old = SelectObject(dc, if sorted == i { f_bold } else { f_reg } as HGDIOBJ);
-        *m = label_width(dc, &label) + sc(22);
+        *m = label_width(dc, &label) + sc(if frosted() { 36 } else { 22 });
         SelectObject(dc, old);
     }
     let old = SelectObject(dc, f_reg as HGDIOBJ);
@@ -229,7 +229,7 @@ pub unsafe fn folder_size_fits(list: HWND, size: u64) {
     let dc = GetDC(list);
     let f = list_fonts().1 as HFONT; // the cached detail font: one of these arrives per folder
     let old = SelectObject(dc, f as HGDIOBJ);
-    let width = (label_width(dc, &size_text(size)) + sc(24)).min(sc(280));
+    let width = (label_width(dc, &size_text(size)) + sc(if frosted() { 36 } else { 24 })).min(sc(280));
     SelectObject(dc, old);
     ReleaseDC(list, dc);
     let mut min = COL_MIN.with(|c| c.get());
@@ -245,9 +245,9 @@ pub unsafe fn folder_size_fits(list: HWND, size: u64) {
 /// This PC shows free and total space where a folder shows date and size.
 pub fn drive_columns(list: HWND, drives: bool) {
     let date = t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", uk: "Дата змінення");
-    let free = t!("Свободно", "Free space", ja: "空き領域", pt: "Espaço livre", zh: "可用空间", es: "Espacio libre", tw: "可用空間", uk: "Вільно");
+    let free = t!("Свободно", "Free space", ja: "空き領域", pt: "Espaço livre", zh: "可用空间", es: "Espacio libre", de: "Freier Speicher", tw: "可用空間", uk: "Вільно");
     let size = t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기", uk: "Розмір");
-    let cap = t!("Ёмкость", "Capacity", ja: "容量", pt: "Capacidade", zh: "容量", es: "Capacidad", tw: "容量", uk: "Місткість");
+    let cap = t!("Ёмкость", "Capacity", ja: "容量", pt: "Capacidade", zh: "容量", es: "Capacidad", de: "Kapazität", tw: "容量", uk: "Місткість");
     for (i, txt) in [(1, if drives { free } else if recent() { opened_label() } else { date }), (3, if drives { cap } else { size })] {
         let mut text = w(txt);
         let col = LVCOLUMNW { mask: LVCF_TEXT, pszText: text.as_mut_ptr(), ..Default::default() };

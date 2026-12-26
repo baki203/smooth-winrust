@@ -27,7 +27,7 @@ pub(super) fn paint_screen(dc: HDC, rc: RECT) {
         return;
     }
     let sq = style::style().square();
-    if sq || !g::gradient(dc, rc, mix(c.bg, c.accent, 0.07), c.bg) {
+    if sq || glass() || !g::gradient(dc, rc, mix(c.bg, c.accent, 0.07), c.bg) {
         draw::fill(dc, &rc, c.bg);
     }
     let (cx, cy) = (rc.right / 2, rc.bottom / 2);
@@ -38,7 +38,7 @@ pub(super) fn paint_screen(dc: HDC, rc: RECT) {
     let tc = cy - px(24);
     let tr = r(cx - tile / 2, tc - tile / 2, cx + tile / 2, tc + tile / 2);
     let rad = if sq { 0 } else { px(28) };
-    g::panel(dc, tr, mix(c.bg, c.accent, 0.16), Some(mix(c.bg, c.accent, 0.42)), rad);
+    if glass() { draw::round(dc, &tr, 1, c.active, None) } else { g::panel(dc, tr, mix(c.bg, c.accent, 0.16), Some(mix(c.bg, c.accent, 0.42)), rad) };
     let (title, sub) = match &kind {
         ScreenKind::Empty => {
             let s = px(30) as f32;
@@ -84,7 +84,7 @@ pub(super) fn paint_playlist(dc: HDC, g: &Geom) {
     let sq = style::style().square();
     let rad = if sq { 0 } else { px(12) };
     let surface = if sq { mix(c.bg, c.text, 0.04) } else { card() };
-    g::panel(dc, g.playlist, surface, Some(c.line), rad);
+    if glass() { draw::round(dc, &g.playlist, 1, c.hover, None) } else { g::panel(dc, g.playlist, surface, Some(c.line), rad) };
     let hdr = r(g.playlist.left + px(14), g.playlist.top + px(9), g.playlist.right - px(14), g.playlist.top + px(39));
     let count = LIST.with_borrow(Vec::len);
     label(dc, t!("Список", "Playlist", ja: "プレイリスト", pt: "Lista", zh: "播放列表", es: "Lista", de: "Wiedergabeliste", fr: "Liste de lecture", tr: "Oynatma listesi", tw: "播放清單", uk: "Список відтворення"), hdr, c.text, 9, 600, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -107,7 +107,7 @@ pub(super) fn paint_playlist(dc: HDC, g: &Geom) {
         let row = r(g.playlist.left + px(8), top + row_i as i32 * rh, g.playlist.right - px(8), top + (row_i as i32 + 1) * rh - px(3));
         let is_cur = Some(i) == cur;
         let is_hot = hot == Part::Row(i);
-        let rr = if sq { 0 } else { px(8) };
+        let rr = if sq { 0 } else { pick(8, 16) };
         if is_cur {
             g::round_fill(dc, row, mix(surface, c.accent, 0.16), rr);
             g::round_fill(dc, r(row.left + px(4), row.top + px(7), row.left + px(7), row.bottom - px(7)), c.accent, if sq { 0 } else { px(3) });
@@ -190,7 +190,7 @@ pub(super) fn paint_main(dc: HDC, rc: RECT) {
     let press_open = pressed == Some(Part::Open);
     let back = if press_open { c.active } else if hot_open { c.hover } else { mix(c.bg, c.text, 0.03) };
     let border = if hot_open || press_open { mix(c.line, c.accent, 0.55) } else { c.line };
-    g::panel(dc, g.open_btn, back, Some(border), kn(px(11)));
+    if glass() { draw::round(dc, &g.open_btn, 1, if press_open || hot_open { c.active } else { c.hover }, None) } else { g::panel(dc, g.open_btn, back, Some(border), kn(px(11))) };
     folder_icon(dc, r(g.open_btn.left + px(10), g.open_btn.top, g.open_btn.left + px(32), g.open_btn.bottom), c.text);
     label(dc, t!("Открыть…", "Open…", ja: "開く…", pt: "Abrir…", zh: "打开…", es: "Abrir…", de: "Öffnen…", fr: "Ouvrir…", tr: "Aç…", tw: "開啟…", uk: "Відкрити…"), r(g.open_btn.left + px(34), g.open_btn.top, g.open_btn.right - px(8), g.open_btn.bottom), c.text, 9, 400, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 

@@ -89,7 +89,7 @@ pub(super) unsafe fn show(what: &str) -> bool {
         hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _),
         hbrBackground: GetSysColorBrush(1) as _, ..std::mem::zeroed()
     });
-    let (ww, wh) = (ui::sc(500), ui::sc(236));
+    let (ww, wh) = (ui::sc(500), ui::pick(236, 268));
     let mut rc: RECT = zeroed();
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut _ as _, 0);
     let (x, y) = ((rc.right - rc.left - ww) / 2 + rc.left, (rc.bottom - rc.top - wh) / 2 + rc.top);
@@ -98,6 +98,7 @@ pub(super) unsafe fn show(what: &str) -> bool {
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, x, y, ww, wh, 0 as _, 0 as _, inst, ptr::null());
     if hw.is_null() { return false; }
     WINDOW.store(hw as isize, Ordering::Relaxed);
+    ui::dialog_frame(hw, "\u{E8C8}");
     ui::dark_title(hw);
     if SetTimer(hw, TIMER, 120, None) == 0 { DestroyWindow(hw); return false; }
     ShowWindow(hw, SW_SHOW);
@@ -222,7 +223,7 @@ unsafe fn refresh(hw: HWND) {
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRESULT {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     match msg {
-        WM_PAINT => { paint(hw); 0 },
+        WM_PAINT => { winrust_common::glass::child::paint(hw, |dc| paint(hw, dc)); 0 },
         WM_ERASEBKGND => 1,
         WM_TIMER | WM_JOB_ENDED => { refresh(hw); 0 },
         WM_MOUSEMOVE => {

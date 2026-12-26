@@ -1,9 +1,7 @@
 //! Which programs are using the microphone or the camera right now.
 use crate::Post;
 use windows::core::*;
-use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct InUse {
@@ -47,25 +45,15 @@ fn using(what: &str) -> Vec<String> {
 
 /// Reports now and on every change; sleeps in between.
 pub fn watch(post: Post<InUse>) {
-    crate::util::thread("privacy", move || unsafe {
-        let mut k = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(STORE), None, KEY_NOTIFY | KEY_READ, &mut k).is_err() {
-            return;
-        }
-        let Ok(e) = CreateEventW(None, false, false, None) else { return };
+    crate::watch::join(move |w| {
         let mut last = InUse::default();
-        loop {
-            if RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_err() {
-                return;
-            }
+        let look = move || {
             let now = InUse { microphone: using("microphone"), camera: using("webcam") };
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            if WaitForSingleObject(e, INFINITE) != WAIT_OBJECT_0 {
-                return;
-            }
-        }
+        };
+        w.values(HKEY_CURRENT_USER, STORE, look);
     });
 }

@@ -26,6 +26,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
     match m {
         WM_PAINT => { paint(h); 0 }
         WM_ERASEBKGND => 1,
+        WM_NCHITTEST if winrust_common::glass::frame::passes(h, lp) => HTTRANSPARENT as LRESULT,
         WM_SIZE => { InvalidateRect(h, ptr::null(), 0); 0 }
         WM_TIMER if wp == TIMER_DRAG => {
             if let Some(dip) = PENDING.take() {

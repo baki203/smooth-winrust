@@ -184,6 +184,8 @@ pub fn restart_stale_component(
     if !killed_any {
         return Ok(());
     }
+    // the overlay itself may be up to date (only the file manager was replaced): the new one below must not run beside it
+    if need_overlay { crate::proc::pids("rs-shell.exe").into_iter().for_each(crate::proc::kill); }
     std::thread::sleep(std::time::Duration::from_millis(250));
 
     if need_overlay && !run_task("rs-overlay") {

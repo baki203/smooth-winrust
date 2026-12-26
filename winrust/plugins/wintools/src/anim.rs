@@ -6,7 +6,7 @@ use std::time::Instant;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 
 const OPEN_MS: f32 = 220.0;
-const HOVER_MS: f32 = 140.0;
+const HOVER_MS: f32 = 100.0;
 
 thread_local! {
     static OPENING: RefCell<HashMap<isize, (Instant, i32, i32)>> = RefCell::new(HashMap::new()); // start, final x, y
@@ -33,6 +33,7 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 }
 
 fn alpha(h: HWND, a: u8) {
+    if glass() { return; } // a fading window has one opacity for all of it: the glass would be black
     unsafe { SetLayeredWindowAttributes(h, 0, a, LWA_ALPHA) };
 }
 
@@ -92,7 +93,7 @@ pub fn open(h: HWND) {
     let mut r: RECT = unsafe { std::mem::zeroed() };
     unsafe {
         GetWindowRect(h, &mut r);
-        SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
+        if !glass() { SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED as isize); }
     }
     alpha(h, 0);
     OPENING.with_borrow_mut(|m| m.insert(h as isize, (Instant::now(), r.left, r.top)));

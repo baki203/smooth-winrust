@@ -28,12 +28,12 @@ struct DlgLay { ext_pill: RECT, ext_edit: RECT, name_pill: RECT, name_edit: RECT
 
 fn dlg_lay(w: i32, h: i32) -> DlgLay {
     let pad = ui::sc(24);
-    let eh = ui::sc(32);
+    let eh = ui::pick(32, 40);
     let ext_pill = RECT { left: pad, top: ui::sc(40), right: w - pad, bottom: ui::sc(40) + eh };
     let name_pill = RECT { left: pad, top: ui::sc(106), right: w - pad, bottom: ui::sc(106) + eh };
-    let inset = |r: &RECT| RECT { left: r.left + ui::sc(10), top: r.top + ui::sc(5), right: r.right - ui::sc(10), bottom: r.bottom - ui::sc(5) };
-    let (bw, bh) = (ui::sc(92), ui::sc(32));
-    let bottom = h - ui::sc(20);
+    let inset = |r: &RECT| RECT { left: r.left + ui::pick(10, 16), top: r.top + ui::pick(5, 9), right: r.right - ui::pick(10, 16), bottom: r.bottom - ui::pick(5, 9) };
+    let (bw, bh) = (ui::pick(92, 120), ui::pick(32, 40));
+    let bottom = h - ui::pick(20, 24);
     let add = RECT { left: w - pad - bw, top: bottom - bh, right: w - pad, bottom };
     let cancel = RECT { left: add.left - ui::sc(8) - bw, top: add.top, right: add.left - ui::sc(8), bottom: add.bottom };
     DlgLay { ext_pill, ext_edit: inset(&ext_pill), name_pill, name_edit: inset(&name_pill), add, cancel }
@@ -44,28 +44,27 @@ pub(super) fn cancel_label() -> &'static str { t!("Отмена", "Cancel", ja: 
 /// A button of our dialogs: the accent for the main one, a step up from the background for the others.
 pub(super) unsafe fn button(dc: HDC, r: RECT, label: &str, primary: bool, is_hot: bool) {
     let p = ui::pal();
-    let bg = if primary {
-        if is_hot { winrust_common::style::mix(p.accent, p.text, 0.15) } else { p.accent }
+    let (main, main_ink) = winrust_common::style::main_button();
+    let glass = ui::frosted();
+    let bg = if glass && !primary { if is_hot { p.active } else { p.hover } } else if primary {
+        if is_hot { winrust_common::style::mix(main, if glass { main_ink } else { p.text }, if glass { 0.08 } else { 0.15 }) } else { main }
     } else if is_hot {
         winrust_common::style::mix(p.bg, p.text, 0.14)
     } else {
         winrust_common::style::mix(p.bg, p.text, 0.08)
     };
     ui::fill(dc, r, bg, ui::sc(16));
-    let fg = if primary { winrust_common::style::rgb(255, 255, 255) } else { p.text };
+    let fg = if primary && glass { main_ink } else if primary { winrust_common::style::rgb(255, 255, 255) } else { p.text };
     ui::text(dc, label, r, fg, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 }
 
-unsafe fn dlg_paint(hw: HWND) {
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let dc = BeginPaint(hw, &mut ps);
-    let mut rc: RECT = std::mem::zeroed();
-    GetClientRect(hw, &mut rc);
+unsafe fn dlg_paint(hw: HWND, dc: HDC) {
+    let rc = winrust_common::glass::frame::content(hw);
     let p = ui::pal();
     ui::fill(dc, rc, p.bg, 0);
     let l = dlg_lay(rc.right, rc.bottom);
     let pad = ui::sc(24);
-    let (f_lbl, f_btn) = (ui::font(13, 400, ui::ui_face()) as HFONT, ui::font(14, 400, ui::ui_face()) as HFONT);
+    let (f_lbl, f_btn) = (ui::font(ui::body_px(), 400, ui::ui_face()) as HFONT, ui::font(if ui::frosted() { 15 } else { 14 }, 400, ui::ui_face()) as HFONT);
     let old = SelectObject(dc, f_lbl);
     SetBkMode(dc, TRANSPARENT as i32);
     let ext_lbl = t!("Расширение (например, .md)", "Extension (for example .md)", ja: "拡張子 (例: .md)", pt: "Extensão (por exemplo, .md)", zh: "文件扩展名（例如 .md）", es: "Extensión (por ejemplo, .md)", de: "Erweiterung (zum Beispiel .md)", fr: "Extension (par exemple .md)", tr: "Uzantı (örneğin .md)", tw: "副檔名（例如 .md）", uk: "Розширення (наприклад, .md)");
@@ -76,7 +75,7 @@ unsafe fn dlg_paint(hw: HWND) {
     ui::fill(dc, l.name_pill, ui::pill(), ui::sc(8));
     let err = DLG.with_borrow(|d| d.as_ref().map(|d| d.error.clone()).unwrap_or_default());
     if !err.is_empty() {
-        ui::text(dc, &err, RECT { left: pad, top: ui::sc(142), right: rc.right - pad, bottom: ui::sc(162) }, ERROR_RED, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        ui::text(dc, &err, RECT { left: pad, top: ui::pick(142, 150), right: rc.right - pad, bottom: ui::pick(162, 170) }, winrust_common::style::state(2, ERROR_RED), DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
     SelectObject(dc, f_btn);
     let hot = DLG.with_borrow(|d| d.as_ref().map(|d| d.hot).unwrap_or(0));
@@ -86,7 +85,6 @@ unsafe fn dlg_paint(hw: HWND) {
     SelectObject(dc, old);
     DeleteObject(f_lbl as _);
     DeleteObject(f_btn as _);
-    EndPaint(hw, &ps);
 }
 
 unsafe fn dlg_text(h: HWND) -> String {
@@ -126,11 +124,11 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     match msg {
-        WM_PAINT => { dlg_paint(hw); 0 },
+        WM_PAINT => { winrust_common::glass::child::paint(hw, |dc| dlg_paint(hw, dc)); 0 },
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, ui::pal().text);
-            SetBkColor(wp as HDC, ui::pill());
+            SetTextColor(wp as HDC, winrust_common::glass::raw(ui::pal().text));
+            SetBkColor(wp as HDC, ui::field_bg());
             DLG.with_borrow(|d| d.as_ref().map_or(0, |d| d.brush as LRESULT))
         }
         WM_COMMAND if wp >> 16 == EN_CHANGE => {
@@ -151,8 +149,7 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
             0
         }
         WM_MOUSEMOVE => {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hw, &mut rc);
+            let rc = winrust_common::glass::frame::content(hw);
             let l = dlg_lay(rc.right, rc.bottom);
             let hit = if inside(&l.cancel) { 1 } else if inside(&l.add) { 2 } else { 0 };
             let (changed, track) = DLG.with_borrow_mut(|d| d.as_mut().map_or((false, false), |d| {
@@ -174,8 +171,7 @@ unsafe extern "system" fn dlg_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
             0
         }
         WM_LBUTTONUP => {
-            let mut rc: RECT = std::mem::zeroed();
-            GetClientRect(hw, &mut rc);
+            let rc = winrust_common::glass::frame::content(hw);
             let l = dlg_lay(rc.right, rc.bottom);
             if inside(&l.add) {
                 dlg_submit();
@@ -203,7 +199,7 @@ pub(crate) unsafe fn add_type_dialog(h: HWND) {
     let title = t!("Новый тип файла", "New file type", ja: "新しいファイルの種類", pt: "Novo tipo de arquivo", zh: "新建文件类型", es: "Nuevo tipo de archivo", de: "Neuer Dateityp", fr: "Nouveau type de fichier", tr: "Yeni dosya türü", tw: "新增檔案類型", uk: "Новий тип файлу");
     let owner = if desk() { ptr::null_mut() } else { GetAncestor(h, GA_ROOT) };
     let (style, ex) = (WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
-    let mut r = RECT { left: 0, top: 0, right: ui::sc(420), bottom: ui::sc(228) };
+    let mut r = RECT { left: 0, top: 0, right: ui::sc(420), bottom: ui::pick(228, 252) };
     AdjustWindowRectEx(&mut r, style, 0, ex);
     let (ww, wh) = (r.right - r.left, r.bottom - r.top);
     let (x, y) = if owner.is_null() {
@@ -215,19 +211,20 @@ pub(crate) unsafe fn add_type_dialog(h: HWND) {
         GetWindowRect(owner, &mut orc);
         ((orc.left + orc.right - ww) / 2, (orc.top + orc.bottom - wh) / 2)
     };
-    let brush = CreateSolidBrush(ui::pill());
+    let brush = CreateSolidBrush(ui::field_bg());
     let font = ui::font(14, 400, ui::ui_face());
     let win = CreateWindowExW(ex, cls.as_ptr(), w(title).as_ptr(), style, x, y, ww, wh, owner, ptr::null_mut(), inst, ptr::null());
     if win.is_null() { DeleteObject(brush as _); DeleteObject(font as _); return; }
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(win, &mut cr);
+    ui::dialog_frame(win, "\u{E8A5}");
+    let (cr, down) = (winrust_common::glass::frame::content(win), winrust_common::glass::frame::shift(win));
     let l = dlg_lay(cr.right, cr.bottom);
     DLG.replace(Some(Dlg { win, ext: ptr::null_mut(), name: ptr::null_mut(), error: String::new(), done: false, hot: 0, tracking: false, brush, font }));
     let mk = |rect: &RECT, id: usize, cue: &str| -> HWND {
-        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, win, id as _, inst, ptr::null());
+        let e = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32, rect.left, rect.top + down, rect.right - rect.left, rect.bottom - rect.top, win, id as _, inst, ptr::null());
         SendMessageW(e, WM_SETFONT, font as usize, 1);
         SendMessageW(e, 0x1501, 1, w(cue).as_ptr() as isize); // EM_SETCUEBANNER
         SetWindowSubclass(e, Some(dlg_edit_proc), id, 0);
+        winrust_common::glass::child::edit(e);
         e
     };
     let ext = mk(&l.ext_edit, ID_EXT, ".md");

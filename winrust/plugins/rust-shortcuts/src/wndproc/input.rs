@@ -4,18 +4,50 @@ use super::actions::{
 };
 use crate::APP;
 use crate::state::*;
-use std::{mem::zeroed, ptr::null};
+use std::ptr::null;
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::InvalidateRect,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 use winrust_common::shortcuts as sc;
 
+thread_local!(static HELD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) }); // where in the thumb the pointer holds it
+
+/// On glass the list has a thumb of ours: a press takes it, or turns a page beside it, and the pointer drags it.
+pub(super) unsafe fn on_thumb(hwnd: HWND, msg: u32, lp: LPARAM) -> bool {
+    if !winrust_common::style::frosted() || (msg == WM_MOUSEMOVE && HELD.get().is_none()) { return false; }
+    let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+    let ((_, info), r) = (crate::paint::scroll_info(hwnd), winrust_common::glass::frame::content(hwnd));
+    let Some(t) = crate::paint::thumb(&info, &r) else { return false };
+    if msg == WM_LBUTTONDOWN {
+        if x < t.left { return false; }
+        if y < t.top || y >= t.bottom {
+            scroll_list(hwnd, true, |pos, page| if y < t.top { pos - page } else { pos + page });
+            return true;
+        }
+        HELD.set(Some(y - t.top));
+        SetCapture(hwnd);
+        return true;
+    }
+    // the way the thumb has: its place at both ends
+    let at = |pos| crate::paint::thumb(&SCROLLINFO { nPos: pos, ..info }, &r).map_or(0, |t| t.top);
+    let limit = info.nMax + 1 - info.nPage as i32;
+    let (first, last) = (at(0), at(limit));
+    let to = (y - HELD.get().unwrap_or(0) - first) * limit / (last - first).max(1);
+    scroll_list(hwnd, false, |_, _| to);
+    true
+}
+
+pub(super) unsafe fn drop_thumb() -> bool {
+    let held = HELD.take().is_some();
+    if held { ReleaseCapture(); }
+    held
+}
+
 pub(super) unsafe fn on_lbutton_up(hwnd: HWND, lp: LPARAM) -> LRESULT {
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            let mut rc: RECT = zeroed();
-            GetClientRect(hwnd, &mut rc);
+            let rc = winrust_common::glass::frame::content(hwnd);
             let h = APP.with_borrow(|a| {
                 let s = a.dpi as f64 / 96.0;
                 hit_test(a, (rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32)
@@ -92,7 +124,7 @@ pub(super) unsafe fn on_lbutton_up(hwnd: HWND, lp: LPARAM) -> LRESULT {
                         APP.with_borrow_mut(|a| {
                             a.table = t;
                             a.status = Some(match res {
-                                Ok(()) => (t!("Горячие клавиши сброшены", "Shortcuts reset to defaults", ja: "ショートカットを既定に戻しました", pt: "Atalhos restaurados para o padrão", zh: "已恢复默认快捷键", es: "Atajos restablecidos a los valores predeterminados", tw: "已將快速鍵重設為預設值", uk: "Гарячі клавіші скинуто").into(), false),
+                                Ok(()) => (t!("Горячие клавиши сброшены", "Shortcuts reset to defaults", ja: "ショートカットを既定に戻しました", pt: "Atalhos restaurados para o padrão", zh: "已恢复默认快捷键", es: "Atajos restablecidos a los valores predeterminados", de: "Tastenkürzel zurückgesetzt", tw: "已將快速鍵重設為預設值", uk: "Гарячі клавіші скинуто").into(), false),
                                 Err(e) => (e, true),
                             });
                         });
@@ -113,8 +145,7 @@ pub(super) unsafe fn on_rbutton_up(hwnd: HWND, lp: LPARAM) -> LRESULT {
             set_search_focus(hwnd, false);
             stop_recording();
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            let mut rc: RECT = zeroed();
-            GetClientRect(hwnd, &mut rc);
+            let rc = winrust_common::glass::frame::content(hwnd);
             let h = APP.with_borrow(|a| {
                 let s = a.dpi as f64 / 96.0;
                 hit_test(a, (rc.right as f64 / s).round() as i32, (rc.bottom as f64 / s).round() as i32, (x as f64 / s).round() as i32, (y as f64 / s).round() as i32)
@@ -190,7 +221,7 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
                 VK_NEXT | VK_PRIOR | VK_UP | VK_DOWN => {
                     let delta = match wp as u16 { VK_UP => -ROW_H, VK_DOWN => ROW_H, VK_PRIOR => -220, _ => 220 };
-                    scroll_list(hwnd, |pos, _| pos + delta);
+                    scroll_list(hwnd, true, |pos, _| pos + delta);
                     0
                 }
                 _ => DefWindowProcW(hwnd, msg, wp, lp),

@@ -1,7 +1,7 @@
 use super::codec::{MAX, decode};
 use super::session_store::{Payload, SaveTab, base_file, clear_session_in, enabled_in, load_session_in, save_session_in, set_enabled_in, tab_file};
 use super::state::*;
-use super::tabs::{new_tab, switch};
+use super::tabs::{add_tab, switch};
 use crate::gui::*;
 use std::fs;
 use std::path::PathBuf;
@@ -100,7 +100,7 @@ pub(super) fn persist_session() -> bool {
             (Payload::Reuse(d.text_id), d.text_id)
         } else {
             let id = alloc_payload_id();
-            (Payload::Write(id, text(e).replace("\r\n", "\n").replace('\r', "\n")), id)
+            (Payload::Write(id, match &d.wait { Some(Wait::Text(s)) => s.to_string(), _ => text(e) }.replace("\r\n", "\n").replace('\r', "\n")), id)
         };
         let (disk, base_id) = match (is_mod && d.path.is_some(), d.disk.as_deref()) {
             (true, Some(_)) if d.base_id != 0 && base_file(&dir, d.base_id).is_file() => (Payload::Reuse(d.base_id), d.base_id),
@@ -176,14 +176,13 @@ pub(super) fn on_session_sync(on: bool) {
     }
 }
 
-fn push_restored_tab(text: &str, is_mod: bool, path: Option<PathBuf>, enc: super::codec::Enc, lf: bool, disk: Option<Vec<u8>>, text_id: u64, base_id: u64) {
-    new_tab();
-    let e = edit();
-    set_text(e, text);
-    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
-    send(e, EM_SETMODIFY, is_mod as usize, 0);
+fn push_restored_tab(text: Option<String>, is_mod: bool, path: Option<PathBuf>, enc: super::codec::Enc, lf: bool, disk: Option<Vec<u8>>, text_id: u64, base_id: u64) {
+    add_tab();
     DOCS.with_borrow_mut(|all| {
-        let d = &mut all[CUR.get()];
+        let Some(d) = all.last_mut() else { return };
+        send(d.edit as HWND, EM_SETMODIFY, is_mod as usize, 0);
+        d.first = first_line(text.as_deref().unwrap_or_default());
+        d.wait = Some(text.map_or(Wait::Disk, |s| Wait::Text(s.into())));
         (d.path, d.enc, d.lf, d.disk, d.text_id, d.base_id) = (path, enc, lf, disk.map(Into::into), text_id, base_id);
     });
 }
@@ -216,7 +215,7 @@ pub(super) fn restore_session() -> bool {
     for (idx, t) in saved.tabs.into_iter().enumerate() {
         if !t.modified {
             let Some(p) = t.path else {
-                push_restored_tab(t.text.as_deref().unwrap_or_default(), false, None, t.enc, t.lf, None, t.text_id, 0);
+                push_restored_tab(Some(t.text.unwrap_or_default()), false, None, t.enc, t.lf, None, t.text_id, 0);
                 if idx == saved.active { restored_active = DOCS.with_borrow(Vec::len) - 1; }
                 continue;
             };
@@ -225,9 +224,9 @@ pub(super) fn restore_session() -> bool {
             let Ok(bytes) = fs::read(&p) else { continue };
             let Some((s, enc)) = decode(&bytes) else { continue };
             let lf = s.contains('\n') && !s.contains("\r\n");
-            push_restored_tab(&s, false, Some(p), enc, lf, Some(bytes), 0, 0);
+            push_restored_tab(None, false, Some(p), enc, lf, Some(bytes), 0, 0);
         } else {
-            push_restored_tab(t.text.as_deref().unwrap_or_default(), true, t.path, t.enc, t.lf, t.disk, t.text_id, t.base_id);
+            push_restored_tab(Some(t.text.unwrap_or_default()), true, t.path, t.enc, t.lf, t.disk, t.text_id, t.base_id);
         }
         if idx == saved.active { restored_active = DOCS.with_borrow(Vec::len) - 1; }
     }

@@ -18,7 +18,7 @@ pub(super) fn is_pad(e: &Entry) -> bool {
 }
 
 /// Height of one spacer row reported to the native menu layout through `WM_MEASUREITEM`.
-pub(super) fn pad_height() -> u32 { frame_inset() as u32 }
+pub(super) fn pad_height() -> u32 { if crate::ui::frosted() { sc(8) as u32 } else { frame_inset() as u32 } }
 
 unsafe fn insert_pad(m: HMENU, pos: u32) {
     let mut e = Box::new(Entry {

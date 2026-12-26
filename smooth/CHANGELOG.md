@@ -3,6 +3,27 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.0
+
+### New
+
+- WinRust has a glass look: the blurred desktop shines through its windows, with round corners like Smooth's bar. There are 15 kinds, one takes its colours from your wallpaper. Choose it in WinRust Settings under Personalization.
+- On request the windows of other programs get the same round corners and a matching title bar: WinRust Settings, Personalization. Off by default, games are left alone.
+- The photo viewer has a real full screen: double click, F11 or Enter.
+
+### Better
+
+- Needs a good third less memory, and the small copy that looks after the taskbar three quarters less.
+- Scrolling glides in WinRust's programs instead of jumping.
+- The Task Manager opens in half a second and never shows a white window first.
+- WinRust's windows open where you closed them, and as large as they were.
+- Notepad opens with many tabs in a fraction of the time, names unsaved tabs after their first line and keeps the tabs readable.
+- Windows can be resized from just outside their edge and along the round corners.
+
+### Fixed
+
+- The Windows key opens Smooth's Start again after the computer was very busy, instead of the one of Windows.
+
 ## 0.10.1
 
 ### Better

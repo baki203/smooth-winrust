@@ -57,6 +57,7 @@ pub(super) fn click(x: i32, y: i32, cw: i32, ch: i32) -> Option<Act> {
             Row::Item(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
             Row::Arrange(_) => Some(Act::Arr(x, y)),
             Row::Styles(k) => Some(Act::Gallery(x, *k)),
+            Row::Glasses(k) => Some(Act::Glass(x, *k)),
             Row::Swatches(_) => Some(Act::Swatch(x)),
             Row::Preview(_) => None,
             Row::Toggle { key, name, on_when, default, .. } => {
@@ -96,6 +97,11 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
     match op {
         Op::Mute => audio::set_mute(false, !audio::muted(false).unwrap_or(false)),
         Op::MicMute => audio::set_mute(true, !audio::muted(true).unwrap_or(false)),
+        Op::Frames | Op::Corners => {
+            use winrust_common::foreign::{Switch, is_on, turn};
+            let s = if matches!(op, Op::Frames) { Switch::Glass } else { Switch::Corners };
+            let _ = turn(s, !is_on(s));
+        }
         Op::Primary => drop(display::make_primary()),
         Op::BarHere => {
             // the topbar reads the list once a second
@@ -165,7 +171,7 @@ mod nav;
 
 pub(super) use commands::{run_cmd, sync_ui_font_row};
 pub(super) use nav::{
-    clamp_scroll, go_home, goto, refresh_page, start_drag, view_max,
+    clamp_scroll, drag_thumb, glide, go_home, goto, refresh_page, start_drag, view_max,
 };
 
 #[cfg(test)]

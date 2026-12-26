@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, HBITMAP, HDC, SRCCOPY, SelectObject};
+use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, HBITMAP, HDC, SelectObject};
 
 /// One per paint function, in a `thread_local`. Its picture is at least as big as asked and holds the last paint:
 /// the caller draws over all of its part.
@@ -48,12 +48,12 @@ impl BackBuffer {
         dc
     }
 
-    /// Copies the finished picture into the window.
+    /// Copies the finished picture into the window; on glass with the opacity of every pixel (`glass::show`).
     ///
     /// # Safety
     /// `wdc` is a valid DC of the window painted.
     pub unsafe fn show(&self, wdc: HDC, r: &RECT) {
-        unsafe { BitBlt(wdc, 0, 0, r.right, r.bottom, self.0.get().0, 0, 0, SRCCOPY) };
+        unsafe { crate::glass::show(wdc, &RECT { left: 0, top: 0, ..*r }, self.0.get().0) };
     }
 }
 

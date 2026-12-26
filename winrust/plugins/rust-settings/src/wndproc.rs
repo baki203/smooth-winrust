@@ -31,6 +31,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
             sync_ui_font_row(hwnd);
+            if APP.with_borrow(|a| a.page == LOOK_PAGE) { refresh_page(hwnd); } // the looks of the Glass style come and go
             return 0;
         }
         if msg == winrust_common::shortcuts::msg() {
@@ -97,8 +98,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             WM_CTLCOLOREDIT => {
                 let t = theme();
-                SetTextColor(wp as HDC, t.fg);
-                let bg = if matches!(GetDlgCtrlID(lp as HWND), APP_SEARCH | sidebar::NAV_SEARCH) { t.card } else { t.bg };
+                let raw = winrust_common::glass::raw;
+                SetTextColor(wp as HDC, raw(t.fg));
+                let bg = if matches!(GetDlgCtrlID(lp as HWND), APP_SEARCH | sidebar::NAV_SEARCH) { raw(t.card) } else if winrust_common::style::frosted() { raw(t.hover) } else { t.bg };
                 SetBkColor(wp as HDC, bg);
                 SetDCBrushColor(wp as HDC, bg);
                 GetStockObject(DC_BRUSH) as LRESULT
@@ -151,7 +153,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             frame::WM_ANIM_TICK => {
                 frame::ack_tick();
-                InvalidateRect(hwnd, null(), 0);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                if fx::FX.with_borrow(|f| f.only_rows()) {
+                    let dpi = APP.with_borrow(|a| a.dpi);
+                    (rc.left, rc.top) = (SIDE * dpi / 96 + 1, HEAD * dpi / 96);
+                }
+                InvalidateRect(hwnd, &rc, 0);
                 0
             }
             WM_TIMER if wp == MSG_TIMER => {

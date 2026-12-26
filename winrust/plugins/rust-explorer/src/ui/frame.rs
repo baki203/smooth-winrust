@@ -6,6 +6,7 @@ use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute}, System::{Librar
 
 /// Dark title bar in the bar's colours, rounded corners.
 pub fn dark_title(h: HWND) {
+    if frosted() { return unsafe { winrust_common::glass::dress(h) }; }
     unsafe {
         let set = |attr: u32, v: i32| { DwmSetWindowAttribute(h, attr, &v as *const _ as _, 4); };
         set(20, !winrust_common::style::style().light() as i32); // immersive dark mode, except on the light style
@@ -65,7 +66,7 @@ pub unsafe fn restyle(h: HWND) {
 
 /// Dark list: themed scrollbars and header, own colours and font, taller rows.
 pub fn style_list(list: HWND) {
-    style_list_with_font(list, font(14, 400, ui_face()));
+    style_list_with_font(list, font(if frosted() { 15 } else { 14 }, body_weight(), ui_face()));
 }
 
 pub fn style_browser_list(list: HWND, edit: HWND) {
@@ -73,6 +74,7 @@ pub fn style_browser_list(list: HWND, edit: HWND) {
     style_list_with_font(list, body);
     unsafe {
         SendMessageW(edit, WM_SETFONT, body as usize, 1);
+        if !edit.is_null() { winrust_common::glass::child::edit(edit); }
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         if !hdr.is_null() { SetWindowSubclass(hdr, Some(hdr_sub), 2, 0); } // divider drags go through `resize_column`
     }
@@ -132,6 +134,8 @@ pub(crate) fn style_list_with_font(list: HWND, body: isize) {
         for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
         SendMessageW(list, WM_SETFONT, body as usize, 1);
         row_height(list, SendMessageW(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize);
+        for part in [list, hdr] { if !part.is_null() { winrust_common::glass::child::buffer(part); } }
         SetWindowSubclass(list, Some(list_sub), 1, 0); // paints the column header (the theme alone leaves it dim)
+        winrust_common::roll::list(list);
     }
 }

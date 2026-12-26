@@ -48,7 +48,7 @@ impl App {
             }
         }
         if page == Page::Performance {
-            let step = (ROW_H * 2.0 * self.scale).round();
+            let step = (row_h() * 2.0 * self.scale).round();
             let mut ui = self.ui.borrow_mut();
             let (area, max_scroll) = ui.lay.as_ref().map_or((0.0, 0.0), |l| (l.perf_main.h() as f64, (l.perf_content_h - l.perf_main.h() as f64).max(0.0)));
             let page_step = (area * 0.85).max(step);
@@ -75,7 +75,7 @@ impl App {
             let ui = self.ui.borrow();
             ui.sel.as_ref().and_then(|k| ui.rows.iter().position(|r| &r.key == k))
         };
-        let step = ((self.ui.borrow().lay.as_ref().map_or(10, |l| l.rows_area.h()) as f64 / (ROW_H * self.scale).round()) as usize).max(1);
+        let step = ((self.ui.borrow().lay.as_ref().map_or(10, |l| l.rows_area.h()) as f64 / (row_h() * self.scale).round()) as usize).max(1);
         let target = match vk as i32 {
             VK_DOWN => Some(cur.map_or(0, |c| (c + 1).min(n - 1))),
             VK_UP => Some(cur.map_or(0, |c| c.saturating_sub(1))),
@@ -102,7 +102,7 @@ impl App {
             ui.sel = Some(ui.rows[t].key.clone());
             // держим выбранную строку в видимой области
             if let Some(lay) = ui.lay.clone() {
-                let rh = (ROW_H * self.scale).round();
+                let rh = (row_h() * self.scale).round();
                 let (top, bot) = (t as f64 * rh, (t as f64 + 1.0) * rh);
                 if top < ui.scroll {
                     ui.scroll = top;
@@ -199,6 +199,14 @@ impl App {
         }
     }
 
+    /// The first reading has no load yet, that takes two: the second one follows right after the window is up.
+    pub fn second_tick(&self) {
+        if Self::refresh_floor_ms(self.data.borrow().cfg.speed, self.hidden()).is_some() {
+            self.last_tick.set(Instant::now());
+            self.tick();
+        }
+    }
+
     pub fn tick(&self) {
         {
             let ui = self.ui.borrow();
@@ -240,8 +248,8 @@ impl App {
             self.toast(&msg);
             self.tray.show(&msg, Some(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器", es: "Administrador de tareas", de: "Task-Manager", fr: "Gestionnaire des tâches", tr: "Görev Yöneticisi", tw: "工作管理員", uk: "Диспетчер завдань")), None, None);
         }
-        if self.hidden() {
-            return; // the table, the page lists and the repaint wait until the window is shown
+        if self.hidden() && self.data.borrow().ticks > 1 {
+            return; // the table, the page lists and the repaint wait until the window is shown; the first time it is next
         }
         {
             let page = self.ui.borrow().page;

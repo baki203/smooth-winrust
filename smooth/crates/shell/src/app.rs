@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
@@ -80,6 +80,8 @@ pub enum Tick {
     Save,
     Restyle,
     Display,
+    /// The last painting has reached the screen.
+    Rest,
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
@@ -125,12 +127,12 @@ struct Passing {
 }
 
 pub struct Services {
-    pub audio: Sender<audio::Cmd>,
-    pub media: Sender<media::Cmd>,
-    pub net: Sender<net::Cmd>,
-    pub notes: Sender<notify::Cmd>,
+    pub audio: util::Worker<audio::Cmd>,
+    pub media: util::Worker<media::Cmd>,
+    pub net: util::Worker<net::Cmd>,
+    pub notes: util::Worker<notify::Cmd>,
     pub light: util::Worker<power::Cmd>,
-    pub stats: Sender<Option<bool>>,
+    pub stats: util::Worker<Option<bool>>,
     pub clips: util::Worker<()>,
 }
 
@@ -201,6 +203,8 @@ pub struct App {
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
+    /// Something was painted that will not be there all the time, so the devices are worth replacing.
+    worn: bool,
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
@@ -298,6 +302,7 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
+            worn: true,
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
@@ -425,6 +430,8 @@ impl App {
         if dirty & !(topic::STATS | topic::CLOCK | topic::AGENDA | topic::TIMER) != 0 {
             self.after(Tick::Trim, 20_000);
         }
+        self.later(Tick::Rest, 100);
+        self.worn |= self.shown.panel.is_some() || self.shown.menu.is_some();
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -458,6 +465,27 @@ impl App {
         self.check_focus();
         self.demand();
         crate::uia::publish(self);
+    }
+
+    /// Paint with new devices, once nothing is there but the bar.
+    fn fresh(&mut self) {
+        if !self.worn {
+            return;
+        }
+        if !self.screens.iter().all(Overlay::at_rest) {
+            return self.after(Tick::Trim, 20_000);
+        }
+        if self.gfx.renew() {
+            self.worn = false;
+            let mut failed = false;
+            for s in &mut self.screens {
+                failed |= s.repaint(&self.st, self.motion, &self.shown).is_err();
+            }
+            if failed {
+                self.restyle();
+            }
+            self.st.unload();
+        }
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
@@ -536,7 +564,7 @@ impl App {
                     Some(What::Widget(Island::Cpu)) => Some(false),
                     _ => None,
                 };
-                let _ = self.to.stats.send(top);
+                self.to.stats.send(top);
             }
             Tick::Pill => {
                 let now = Instant::now();
@@ -608,7 +636,7 @@ impl App {
             }
             Tick::Rescan => {
                 if matches!(self.panel(), Some(What::Quick(Quick::Wifi | Quick::Bluetooth))) {
-                    let _ = self.to.net.send(net::Cmd::Scan);
+                    self.to.net.send(net::Cmd::Scan);
                     self.after(Tick::Rescan, 10_000);
                 }
             }
@@ -669,10 +697,15 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
+            Tick::Rest => {
+                self.gfx.rest();
+                util::give_back();
+            }
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
                     self.st.unload();
+                    self.fresh();
                     self.gfx.trim();
                     util::give_back();
                 }
@@ -723,17 +756,22 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
+            Ev::Session => keys::renew(),
             Ev::Resumed => {
+                keys::renew();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
                     self.later(t, 8000);
                 }
-                let _ = self.to.net.send(net::Cmd::Refresh);
+                self.to.net.send(net::Cmd::Refresh);
             }
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                if on {
+                    keys::renew();
+                }
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
@@ -756,6 +794,13 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
+            Ev::Call(Call::Start) => {
+                keys::renew();
+                let open = self.panel() == Some(&What::Start) && !self.soft;
+                if keys::WIN.load(Relaxed) && !self.game && !open {
+                    self.open(What::Start, Some(self.here()), None);
+                }
+            }
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
@@ -1165,7 +1210,7 @@ impl App {
         let finest = self.screens.iter().map(|s| s.scale).fold(1.0, f32::max);
         let cover = (crate::views::widgets::COVER * finest).ceil() as u32;
         if media::COVER.swap(cover, Relaxed) != cover {
-            let _ = self.to.media.send(media::Cmd::Song);
+            self.to.media.send(media::Cmd::Song);
         }
         let px = if finest > 1.55 { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
@@ -1562,7 +1607,7 @@ impl App {
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
         let watch = matches!(w, What::Quick(Quick::Sound));
-        let _ = self.to.audio.send(audio::Cmd::Watch(watch));
+        self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
@@ -1588,7 +1633,7 @@ impl App {
                         self.after(Tick::Rescan, 0);
                     }
                     Quick::Main => {
-                        let _ = self.to.net.send(net::Cmd::Refresh);
+                        self.to.net.send(net::Cmd::Refresh);
                     }
                     _ => {}
                 }
@@ -1627,7 +1672,7 @@ impl App {
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
-        let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;

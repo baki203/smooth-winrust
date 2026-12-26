@@ -3,6 +3,8 @@ use native_windows_gui as nwg;
 use std::rc::Rc;
 use winapi::um::winuser::*;
 
+const SECOND_TICK: usize = 79;
+
 fn sync_hotkey(hwnd: winapi::shared::windef::HWND) {
     use winrust_common::shortcuts::{get, Action};
     unsafe { UnregisterHotKey(hwnd, 1) };
@@ -17,7 +19,7 @@ fn xy(l: isize) -> (i32, i32) {
 }
 
 
-pub(crate) fn run_loop(app: Rc<App>) {
+pub(crate) fn run_loop(app: Rc<App>, hidden: bool) {
     // global hotkey (default Ctrl+Alt+T), changeable in rust-shortcuts
     let hwnd = app.win.handle.hwnd().unwrap();
     sync_hotkey(hwnd);
@@ -113,6 +115,11 @@ pub(crate) fn run_loop(app: Rc<App>) {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
                 Some(0)
             },
+            WM_TIMER if w == SECOND_TICK => {
+                unsafe { KillTimer(hwnd, w) };
+                a.second_tick();
+                Some(0)
+            }
             WM_TIMER if w == 77 => {
                 a.on_tip_timer(hwnd);
                 Some(0)
@@ -120,8 +127,8 @@ pub(crate) fn run_loop(app: Rc<App>) {
             WM_CTLCOLOREDIT => unsafe {
                 // поле поиска: цвета как у плашки в шапке
                 let th = a.ui.borrow().th;
-                winapi::um::wingdi::SetTextColor(w as _, th.text.c());
-                winapi::um::wingdi::SetBkColor(w as _, th.panel.c());
+                winapi::um::wingdi::SetTextColor(w as _, winrust_common::glass::raw(th.text.c()));
+                winapi::um::wingdi::SetBkColor(w as _, winrust_common::glass::raw(th.panel.c()));
                 Some(a.edit_brush.get())
             },
             m if m == winrust_common::shortcuts::msg() => {
@@ -187,12 +194,17 @@ pub(crate) fn run_loop(app: Rc<App>) {
             _ => {}
         }
     });
-    // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
-    if app.win.visible() {
+    app.tick(); // before the window is there: it opens with its list filled
+    if !hidden {
         if let Some(h) = app.win.handle.hwnd() {
+            // the search field gets its place in the first paint and leaves a border beside it: once more before it is seen
+            unsafe { winrust_common::glass::appear_after(h as _, SW_SHOW, || { InvalidateRect(h, std::ptr::null(), 0); UpdateWindow(h); }) };
+            // started by a hotkey or another process: Windows may keep it behind the app in front (#272)
             winrust_common::fg::force(h as _);
+            unsafe { SetTimer(h, SECOND_TICK, 250, None) };
         }
     }
+    app.apply_speed(); // сохранённая частота обновления (в том числе «Приостановлено»)
 
     // Enter — запустить, Esc — закрыть: клавиши приходят в поле ввода, до окна они не доходят
     let a = app.clone();

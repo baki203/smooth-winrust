@@ -12,11 +12,27 @@ pub fn list(parent: HWND, id: usize, cols: &[(&str, i32)]) -> HWND {
         let mut t = w(name);
         let mut c: LVCOLUMNW = unsafe { std::mem::zeroed() };
         c.mask = LVCF_TEXT | LVCF_WIDTH;
-        c.cx = px(*width);
+        c.cx = px(if super::glass() { *width * 9 / 8 } else { *width }); // the text is larger on glass
         c.pszText = t.as_mut_ptr();
         send(h, LVM_INSERTCOLUMNW, i, &c as *const _ as isize);
     }
+    unsafe { winrust_common::roll::list(h) };
     h
+}
+
+/// The list scrolls sideways as far as its longest line needs, and has no bar while all of them fit.
+pub fn reach(list: HWND, line: &str) {
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let dc = GetDC(list);
+        let old = SelectObject(dc, send(list, WM_GETFONT, 0, 0) as HGDIOBJ);
+        let (s, mut size) = (w(line), std::mem::zeroed());
+        GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32 - 1, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(list, dc);
+        let wide = (size.cx + px(12)) as isize;
+        if wide > send(list, LB_GETHORIZONTALEXTENT, 0, 0) { send(list, LB_SETHORIZONTALEXTENT, wide as usize, 0); }
+    }
 }
 
 pub fn row(h: HWND, cells: &[&str]) {
@@ -49,7 +65,9 @@ pub fn notification(lp: LPARAM) -> (usize, u32) {
 
 // ---- tree view ----
 pub fn tree(parent: HWND, id: usize) -> HWND {
-    ctl(parent, "SysTreeView32", "", WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS, WS_EX_CLIENTEDGE, id)
+    let h = ctl(parent, "SysTreeView32", "", WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS, WS_EX_CLIENTEDGE, id);
+    unsafe { winrust_common::roll::list(h) };
+    h
 }
 
 /// Adds a node; `has_children` shows the [+] before they are loaded. `parent` 0 = top level.

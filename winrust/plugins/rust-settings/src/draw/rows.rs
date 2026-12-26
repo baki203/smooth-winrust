@@ -45,7 +45,7 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
             }
             let first = i == 0 || heads[i - 1];
             glass::with_canvas(mem, |g| {
-                if !first && !matches!(row, Row::Styles(_) | Row::Swatches(_) | Row::Preview(1..) | Row::Arrange(1..)) {
+                if !first && !matches!(row, Row::Styles(_) | Row::Glasses(_) | Row::Swatches(_) | Row::Preview(1..) | Row::Arrange(1..)) {
                     glass::fill_rounded_on(g, RECT { bottom: r.top + 1, ..inner }, t.fg, 0.09, 0);
                 }
                 if found == Some(i) {
@@ -224,7 +224,7 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                     picture(mem, RECT { left: mid - w / 2, top: top + p(10), right: mid - w / 2 + w, bottom: top + p(10) + h }, rd(12), live::shown(playing).unwrap_or_else(winrust_common::wallpaper::stamp));
                     RestoreDC(mem, sv);
                 }
-                Row::Styles(k) | Row::Swatches(k) => {
+                Row::Styles(k) | Row::Glasses(k) | Row::Swatches(k) => {
                     // drawn whole in each of its two rows, clipped to it
                     let top = r.top - p(ROW_H * (*k % 2) as i32);
                     let sv = SaveDC(mem);
@@ -237,7 +237,8 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                         let w = (r.right - r.left) / look::GALLERY_COLS as i32;
                         for c in 0..look::GALLERY_COLS {
                             let x = r.left + w * c as i32;
-                            look::card(mem, ink, RECT { left: x, top, right: x + w, bottom: top + p(ROW_H * 2) }, *k as usize / 2 * look::GALLERY_COLS + c, &t, a.dpi);
+                            let (at, n) = (RECT { left: x, top, right: x + w, bottom: top + p(ROW_H * 2) }, *k as usize / 2 * look::GALLERY_COLS + c);
+                            if matches!(row, Row::Glasses(_)) { look_glass::card(mem, ink, at, n, &t, a.dpi) } else { look::card(mem, ink, at, n, &t, a.dpi) }
                         }
                     }
                     ink.clip = whole;
@@ -264,7 +265,7 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                         let dragging = a.arr.as_ref().is_some_and(|d| d.idx == j);
                         shape(mem, mr, if j == sel { t.accent } else { t.off }, rd(6));
                         shape(mem, inset(mr, p(2)), if j == sel { mix(t.accent, t.bg, if dragging { 0.0 } else { 0.25 }) } else { mix(t.card, t.fg, 0.1) }, rd(5));
-                        ink.bold(25.0, &(j + 1).to_string(), mr, if j == sel { rgb(255, 255, 255) } else { t.fg }, DT_CENTER);
+                        ink.bold(25.0, &(j + 1).to_string(), mr, if j == sel { if winrust_common::style::frosted() { winrust_common::style::on_accent() } else { rgb(255, 255, 255) } } else { t.fg }, DT_CENTER);
                         if m.primary {
                             shape(mem, RECT { left: x0 + (x1 - x0) / 2 - p(14), top: y1 - p(10), right: x0 + (x1 - x0) / 2 + p(14), bottom: y1 - p(6) }, if j == sel { rgb(255, 255, 255) } else { t.dim }, rd(4));
                         }

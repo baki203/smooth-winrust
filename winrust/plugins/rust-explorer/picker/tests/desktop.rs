@@ -89,3 +89,11 @@ fn native_open() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// For a picture of the dialog: stays open on the desktop this runs on until it is closed or ended.
+#[test]
+#[ignore="opens a window: only on a hidden desktop, with PICKER_LOOK naming a folder"]
+fn stays_open_for_a_picture() {
+    let folder=env::var("PICKER_LOOK").expect("not on the user's desktop");
+    open(null_mut(),Some(folder.as_ref()),"Text (*.txt)|*.txt|All files|*.*|",false);
+}

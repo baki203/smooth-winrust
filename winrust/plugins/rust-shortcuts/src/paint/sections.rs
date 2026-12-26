@@ -26,7 +26,8 @@ pub(super) unsafe fn draw_sidebar(mem: HDC, a: &App, t: &Theme, on_accent: u32, 
     let (f_body, f_ico, f_sm, f_bold) = (a.fonts[0], a.fonts[2], a.fonts[3], a.fonts[4]);
         // sidebar
         shape(mem, RECT { left: 0, top: 0, right: p(SIDE_W), bottom: ch }, t.side, 0);
-        shape(mem, RECT { left: p(SIDE_W) - 1, top: 0, right: p(SIDE_W), bottom: ch }, t.sep, 0);
+        let frosted = winrust_common::style::frosted();
+        if !frosted { shape(mem, RECT { left: p(SIDE_W) - 1, top: 0, right: p(SIDE_W), bottom: ch }, t.sep, 0); }
 
         // search box
         let sr = pr(search_rect());
@@ -40,7 +41,7 @@ pub(super) unsafe fn draw_sidebar(mem: HDC, a: &App, t: &Theme, on_accent: u32, 
         let ico_col = mix(base_ico, t.accent, anim);
         shape(mem, sr, border, rd(12));
         shape(mem, RECT { left: sr.left + 1, top: sr.top + 1, right: sr.right - 1, bottom: sr.bottom - 1 }, fill, rd(10));
-        if anim > 0.01 {
+        if anim > 0.01 && !frosted {
             let inset = if t.square { p(2) } else { p(6) };
             let half_w = (((sr.right - sr.left) - inset * 2).max(0) as f32 * anim * 0.5).round() as i32;
             let cx = (sr.left + sr.right) / 2;
@@ -49,7 +50,7 @@ pub(super) unsafe fn draw_sidebar(mem: HDC, a: &App, t: &Theme, on_accent: u32, 
         }
         text(mem, f_ico, "\u{E721}", RECT { left: sr.left + p(10), top: sr.top, right: sr.left + p(28), bottom: sr.bottom }, ico_col, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         let q_empty = a.query.is_empty();
-        let q_str = if q_empty { t!("Поиск клавиш…", "Search shortcuts…", ja: "ショートカットを検索…", pt: "Pesquisar atalhos…", zh: "搜索快捷键…", es: "Buscar atajos…", tw: "搜尋快速鍵…", uk: "Пошук клавіш…") } else { a.query.as_str() };
+        let q_str = if q_empty { t!("Поиск клавиш…", "Search shortcuts…", ja: "ショートカットを検索…", pt: "Pesquisar atalhos…", zh: "搜索快捷键…", es: "Buscar atajos…", de: "Tastenkürzel suchen…", tw: "搜尋快速鍵…", uk: "Пошук клавіш…") } else { a.query.as_str() };
         let (tx_l, tx_r) = (sr.left + p(32), sr.right - p(10));
         text(mem, f_sm, q_str, RECT { left: tx_l, top: sr.top, right: tx_r, bottom: sr.bottom }, if q_empty { t.dim } else { t.fg }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         if a.search_focused && a.search_caret_on {
@@ -72,19 +73,20 @@ pub(super) unsafe fn draw_sidebar(mem: HDC, a: &App, t: &Theme, on_accent: u32, 
             if active || hot {
                 shape(mem, r, if active { t.sel } else { t.hover }, rd(12));
             }
-            if active {
+            if active && !frosted {
                 shape(mem, RECT { left: r.left + p(2), top: r.top + p(7), right: r.left + p(5), bottom: r.bottom - p(7) }, t.accent, rd(4));
             }
             let (glyph, col, label, badge) = if idx == 0 {
                 let n = customized_count(&a.table, None);
-                ("\u{E765}", t.accent, t!("Все установленные", "All installed", ja: "インストール済みすべて", pt: "Todos instalados", zh: "全部已安装", es: "Todos los instalados", tw: "全部已安裝", uk: "Усі встановлені"), n)
+                ("\u{E765}", t.accent, t!("Все установленные", "All installed", ja: "インストール済みすべて", pt: "Todos instalados", zh: "全部已安装", es: "Todos los instalados", de: "Alle installierten", tw: "全部已安裝", uk: "Усі встановлені"), n)
             } else {
                 let tl = tools[idx - 1];
                 (tl.glyph(), tl.color(), tl.name(), customized_count(&a.table, Some(tl)))
             };
             let tile = RECT { left: r.left + p(10), top: r.top + p(6), right: r.left + p(32), bottom: r.top + p(28) };
-            shape(mem, tile, col, rd(8));
-            text(mem, f_ico, glyph, tile, contrast_on(col), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            let tile = if frosted { RECT { top: r.top, bottom: r.bottom, ..tile } } else { tile };
+            if !frosted { shape(mem, tile, col, rd(8)); }
+            text(mem, f_ico, glyph, tile, if frosted { t.fg } else { contrast_on(col) }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             let mut right_lim = r.right - p(8);
             if badge > 0 {
                 let bs = badge.to_string();
@@ -94,12 +96,12 @@ pub(super) unsafe fn draw_sidebar(mem: HDC, a: &App, t: &Theme, on_accent: u32, 
                 text(mem, f_bold, &bs, br, on_accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 right_lim = br.left - p(6);
             } else if idx > 0 && !a.installed[tool_idx(tools[idx - 1])] {
-                let ns = t!("нет", "off", ja: "未導入", pt: "off", zh: "未装", es: "sin instalar", tw: "未安裝", uk: "вимкнено");
+                let ns = t!("нет", "off", ja: "未導入", pt: "off", zh: "未装", es: "sin instalar", de: "fehlt", tw: "未安裝", uk: "вимкнено");
                 let nw = text_w(mem, f_sm, ns);
                 text(mem, f_sm, ns, RECT { left: right_lim - nw, top: r.top, right: right_lim, bottom: r.bottom }, t.dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                 right_lim -= nw + p(6);
             }
-            text(mem, f_body, label, RECT { left: tile.right + p(10), top: r.top, right: right_lim, bottom: r.bottom }, if active { t.fg } else { t.dim }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(mem, f_body, label, RECT { left: tile.right + p(10), top: r.top, right: right_lim, bottom: r.bottom }, if active || frosted { t.fg } else { t.dim }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
         // show uninstalled toggle at bottom of sidebar
@@ -114,7 +116,7 @@ pub(super) unsafe fn draw_sidebar(mem: HDC, a: &App, t: &Theme, on_accent: u32, 
         } else {
             text(mem, f_ico, "\u{E73E}", chk, on_accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
-        text(mem, f_sm, t!("Показать неустановленные", "Show uninstalled", ja: "未インストールを表示", pt: "Mostrar não instalados", zh: "显示未安装工具", es: "Mostrar no instalados", tw: "顯示未安裝", uk: "Показати невстановлені"), RECT { left: chk.right + p(8), top: sar.top, right: sar.right - p(4), bottom: sar.bottom }, t.dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        text(mem, f_sm, t!("Показать неустановленные", "Show uninstalled", ja: "未インストールを表示", pt: "Mostrar não instalados", zh: "显示未安装工具", es: "Mostrar no instalados", de: "Nicht installierte zeigen", tw: "顯示未安裝", uk: "Показати невстановлені"), RECT { left: chk.right + p(8), top: sar.top, right: sar.right - p(4), bottom: sar.bottom }, t.dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 }
 
@@ -127,20 +129,26 @@ pub(super) unsafe fn draw_header(mem: HDC, a: &App, t: &Theme, items: &[Item], c
         let head_l = p(SIDE_W + 24);
         let act_count = items.iter().filter(|i| matches!(i, Item::Action(_))).count();
         let htitle = match a.nav {
-            None => t!("Горячие клавиши", "Keyboard shortcuts", ja: "キーボードショートカット", pt: "Atalhos de teclado", zh: "快捷键设置", es: "Atajos de teclado", tw: "鍵盤快速鍵", uk: "Сполучення клавіш"),
+            None => t!("Горячие клавиши", "Keyboard shortcuts", ja: "キーボードショートカット", pt: "Atalhos de teclado", zh: "快捷键设置", es: "Atajos de teclado", de: "Tastenkürzel", tw: "鍵盤快速鍵", uk: "Сполучення клавіш"),
             Some(tl) => tl.name(),
         };
         let rr_btn = pr(reset_scope_rect(cw_log));
         text(mem, f_title, htitle, RECT { left: head_l, top: p(10), right: rr_btn.left - p(12), bottom: p(40) }, t.fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        let sub = tf!("{} действий · кликните строку, чтобы задать клавишу", "{} shortcuts · click a row to bind a key", ja: "{} 件のショートカット · 行をクリックして設定", pt: "{} atalhos · clique em uma linha para definir", zh: "{} 项快捷键 · 点击行即可录制按键", es: "{} atajos · haz clic en una fila para asignar una tecla", tw: "{} 個快速鍵 · 按一下項目即可錄製按鍵", uk: "{} дій · натисніть рядок, щоб призначити клавішу", act_count);
+        let sub = tf!("{} действий · кликните строку, чтобы задать клавишу", "{} shortcuts · click a row to bind a key", ja: "{} 件のショートカット · 行をクリックして設定", pt: "{} atalhos · clique em uma linha para definir", zh: "{} 项快捷键 · 点击行即可录制按键", es: "{} atajos · haz clic en una fila para asignar una tecla", de: "{} Tastenkürzel · Zeile anklicken, um eine Taste zu belegen", tw: "{} 個快速鍵 · 按一下項目即可錄製按鍵", uk: "{} дій · натисніть рядок, щоб призначити клавішу", act_count);
         text(mem, f_sm, &sub, RECT { left: head_l, top: p(40), right: rr_btn.left - p(12), bottom: p(58) }, t.dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         let rfill = if a.armed_reset { t.bad } else if a.hover == Some(Hit::ResetScope) { t.hover } else { t.card };
         shape(mem, rr_btn, if a.armed_reset { t.bad } else { t.sep }, rd(10));
         shape(mem, RECT { left: rr_btn.left + 1, top: rr_btn.top + 1, right: rr_btn.right - 1, bottom: rr_btn.bottom - 1 }, rfill, rd(9));
-        let rlbl = if a.armed_reset { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique novamente", zh: "再次点击确认", es: "Haz clic de nuevo", tw: "再按一下確認", uk: "Натисніть ще раз") } else { t!("Сбросить всё", "Reset defaults", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", es: "Restablecer", tw: "重設為預設值", uk: "Скинути все") };
-        text(mem, f_bold, rlbl, rr_btn, if a.armed_reset { 0x00FFFFFF } else { t.fg }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let rlbl = if a.armed_reset { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique novamente", zh: "再次点击确认", es: "Haz clic de nuevo", de: "Noch einmal klicken", tw: "再按一下確認", uk: "Натисніть ще раз") } else { t!("Сбросить всё", "Reset defaults", ja: "既定に戻す", pt: "Restaurar padrão", zh: "恢复默认", es: "Restablecer", de: "Zurücksetzen", tw: "重設為預設值", uk: "Скинути все") };
+        text(mem, f_bold, rlbl, rr_btn, if a.armed_reset { if winrust_common::style::frosted() { t.bg } else { 0x00FFFFFF } } else { t.fg }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+}
+
+/// Where the rows are in a window of `cw` x `ch`.
+pub(super) fn rows(dpi: i32, cw: i32, ch: i32) -> RECT {
+    let p = |v: i32| scale_p(dpi, v);
+    RECT { left: p(SIDE_W + 12), top: p(HEAD_H), right: cw - p(12), bottom: ch - p(FOOT_H) }
 }
 
 pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, items: &[Item], cw: i32, ch: i32, cw_log: i32) {
@@ -149,27 +157,27 @@ pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, ite
     let rd = |v: i32| scale_rd(a.dpi, t.square, v);
     let (f_body, f_ico, f_sm, f_bold, f_cap) = (a.fonts[0], a.fonts[2], a.fonts[3], a.fonts[4], a.fonts[5]);
         // scrollable list
-        let clip_r = RECT { left: p(SIDE_W + 12), top: p(HEAD_H), right: cw - p(12), bottom: ch - p(FOOT_H) };
+        let clip_r = rows(a.dpi, cw, ch);
         let saved = SaveDC(mem);
         IntersectClipRect(mem, clip_r.left, clip_r.top, clip_r.right, clip_r.bottom);
         let mut y_log = HEAD_H + 8 - a.scroll;
         let row_l = SIDE_W + 24;
         let row_r = cw_log - 24;
         if items.is_empty() {
-            text(mem, f_body, t!("Ничего не найдено. Установите инструменты или очистите поиск.", "Nothing matches. Install tools or clear the search.", ja: "一致する項目がありません。ツールを導入するか検索をクリアしてください。", pt: "Nada encontrado. Instale ferramentas ou limpe a pesquisa.", zh: "没有匹配项。请先安装工具或清空搜索词。", es: "No hay coincidencias. Instala herramientas o borra la búsqueda.", tw: "找不到相符項目。請安裝工具或清除搜尋條件。", uk: "Нічого не знайдено. Встановіть інструменти або очистьте пошук."), RECT { left: p(row_l), top: p(HEAD_H + 30), right: p(row_r), bottom: p(HEAD_H + 90) }, t.dim, DT_LEFT | DT_WORDBREAK);
+            text(mem, f_body, t!("Ничего не найдено. Установите инструменты или очистите поиск.", "Nothing matches. Install tools or clear the search.", ja: "一致する項目がありません。ツールを導入するか検索をクリアしてください。", pt: "Nada encontrado. Instale ferramentas ou limpe a pesquisa.", zh: "没有匹配项。请先安装工具或清空搜索词。", es: "No hay coincidencias. Instala herramientas o borra la búsqueda.", de: "Nichts gefunden. Programme installieren oder die Suche leeren.", tw: "找不到相符項目。請安裝工具或清除搜尋條件。", uk: "Нічого не знайдено. Встановіть інструменти або очистьте пошук."), RECT { left: p(row_l), top: p(HEAD_H + 30), right: p(row_r), bottom: p(HEAD_H + 90) }, t.dim, DT_LEFT | DT_WORDBREAK);
         }
         for it in items {
             let h_log = item_height(it);
             let top = p(y_log);
             let bot = p(y_log + h_log);
             y_log += h_log;
-            if bot < clip_r.top || top > clip_r.bottom {
+            if RectVisible(mem, &RECT { top, bottom: bot, ..clip_r }) == 0 {
                 continue;
             }
             match *it {
                 Item::Header(tl) => {
                     let dot = RECT { left: p(row_l), top: top + p(11), right: p(row_l + 12), bottom: top + p(23) };
-                    shape(mem, dot, tl.color(), rd(6));
+                    shape(mem, dot, if winrust_common::style::frosted() { t.dim } else { tl.color() }, rd(6));
                     text(mem, f_bold, tl.name(), RECT { left: dot.right + p(8), top, right: p(row_r), bottom: bot }, t.dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
                 Item::Action(act) => {
@@ -182,7 +190,7 @@ pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, ite
 
                     let cur = a.table[act as usize];
                     let conflict = sc::conflict_for(act, cur, &a.table, true);
-                    let scope = if act.global() { t!("Глобальная", "Global", ja: "グローバル", pt: "Global", zh: "全局", es: "Global", tw: "全域", uk: "Глобальна") } else { t!("В окне", "In window", ja: "ウィンドウ内", pt: "Na janela", zh: "窗口内", es: "En la ventana", tw: "視窗內", uk: "У вікні") };
+                    let scope = if act.global() { t!("Глобальная", "Global", ja: "グローバル", pt: "Global", zh: "全局", es: "Global", de: "Global", tw: "全域", uk: "Глобальна") } else { t!("В окне", "In window", ja: "ウィンドウ内", pt: "Na janela", zh: "窗口内", es: "En la ventana", de: "Im Fenster", tw: "視窗內", uk: "У вікні") };
                     let left_end;
 
                     if is_rec {
@@ -197,15 +205,15 @@ pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, ite
 
                         shape(mem, db, if a.hover == Some(Hit::RecDisable) { t.bad } else { t.sep }, rd(8));
                         shape(mem, RECT { left: db.left + 1, top: db.top + 1, right: db.right - 1, bottom: db.bottom - 1 }, t.card, rd(7));
-                        text(mem, f_sm, t!("Откл.", "Disable", ja: "無効", pt: "Desativar", zh: "禁用", es: "Desactivar", tw: "停用", uk: "Вимк."), db, t.fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        text(mem, f_sm, t!("Откл.", "Disable", ja: "無効", pt: "Desativar", zh: "禁用", es: "Desactivar", de: "Aus", tw: "停用", uk: "Вимк."), db, t.fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                         shape(mem, cb, if a.hover == Some(Hit::RecCancel) { t.accent } else { t.sep }, rd(8));
                         shape(mem, RECT { left: cb.left + 1, top: cb.top + 1, right: cb.right - 1, bottom: cb.bottom - 1 }, t.card, rd(7));
-                        text(mem, f_sm, t!("Отмена", "Cancel", ja: "中止", pt: "Cancelar", zh: "取消", es: "Cancelar", tw: "取消", uk: "Скасувати"), cb, t.dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        text(mem, f_sm, t!("Отмена", "Cancel", ja: "中止", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", tw: "取消", uk: "Скасувати"), cb, t.dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                         let mods = a.rec_mods | if a.rec_win { sc::MOD_WIN } else { 0 };
                         let preview = if mods == 0 {
-                            t!("Нажмите клавишу…", "Press shortcut…", ja: "キーを押す…", pt: "Pressione a tecla…", zh: "按下快捷键…", es: "Pulsa el atajo…", tw: "請按下按鍵…", uk: "Натисніть клавішу…").to_string()
+                            t!("Нажмите клавишу…", "Press shortcut…", ja: "キーを押す…", pt: "Pressione a tecla…", zh: "按下快捷键…", es: "Pulsa el atajo…", de: "Tasten drücken…", tw: "請按下按鍵…", uk: "Натисніть клавішу…").to_string()
                         } else {
                             let mut parts = vec![];
                             for (m, n) in [(sc::MOD_WIN, "Win"), (sc::MOD_CONTROL, "Ctrl"), (sc::MOD_ALT, "Alt"), (sc::MOD_SHIFT, "Shift")] {
@@ -225,7 +233,7 @@ pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, ite
                             rx = rb.left - p(6);
                         }
                         if cur.is_none() {
-                            let ds = t!("Отключено", "Disabled", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", tw: "已停用", uk: "Вимкнено");
+                            let ds = t!("Отключено", "Disabled", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", de: "Deaktiviert", tw: "已停用", uk: "Вимкнено");
                             let dw = text_w(mem, f_sm, ds) + p(16);
                             let pill = RECT { left: rx - dw, top: rr.top + p(11), right: rx, bottom: rr.bottom - p(11) };
                             shape(mem, pill, t.sep, rd(8));
@@ -255,7 +263,7 @@ pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, ite
 
                     text(mem, f_body, act.label(), RECT { left: rr.left + p(14), top: rr.top + p(6), right: left_end, bottom: rr.top + p(27) }, t.fg, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                     let sub_line = match conflict {
-                        Some(o) => tf!("{} · ⚠ конфликт: {} ({})", "{} · ⚠ conflicts with {} ({})", ja: "{} · ⚠ 競合: {} ({})", pt: "{} · ⚠ conflito com {} ({})", zh: "{} · ⚠ 冲突：{} ({})", es: "{} · ⚠ conflicto con {} ({})", tw: "{} · ⚠ 衝突：{} ({})", uk: "{} · ⚠ конфлікт із {} ({})", scope, o.tool().name(), o.label()),
+                        Some(o) => tf!("{} · ⚠ конфликт: {} ({})", "{} · ⚠ conflicts with {} ({})", ja: "{} · ⚠ 競合: {} ({})", pt: "{} · ⚠ conflito com {} ({})", zh: "{} · ⚠ 冲突：{} ({})", es: "{} · ⚠ conflicto con {} ({})", de: "{} · ⚠ Konflikt mit {} ({})", tw: "{} · ⚠ 衝突：{} ({})", uk: "{} · ⚠ конфлікт із {} ({})", scope, o.tool().name(), o.label()),
                         None => scope.to_string(),
                     };
                     text(mem, f_sm, &sub_line, RECT { left: rr.left + p(14), top: rr.top + p(26), right: left_end, bottom: rr.bottom - p(4) }, if conflict.is_some() { t.warn } else { t.dim }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -270,11 +278,11 @@ pub(super) unsafe fn draw_footer(mem: HDC, a: &App, t: &Theme, cw: i32, ch: i32)
     let p = |v: i32| scale_p(a.dpi, v);
     let f_sm = a.fonts[3];
         // footer status bar
-        shape(mem, RECT { left: p(SIDE_W), top: ch - p(FOOT_H), right: cw, bottom: ch - p(FOOT_H) + 1 }, t.sep, 0);
+        if !winrust_common::style::frosted() { shape(mem, RECT { left: p(SIDE_W), top: ch - p(FOOT_H), right: cw, bottom: ch - p(FOOT_H) + 1 }, t.sep, 0); }
         let (fmsg, fcol) = match &a.status {
             Some((m, true)) => (m.as_str(), t.bad),
             Some((m, false)) => (m.as_str(), t.fg),
-            None => (t!("Изменения применяются сразу · ПКМ для меню · Esc сбрасывает поиск", "Changes apply immediately · Right-click for menu · Esc clears search", ja: "変更は即座に反映 · 右クリックでメニュー · Esc で検索をクリア", pt: "Alterações valem na hora · Botão direito para menu · Esc limpa a pesquisa", zh: "修改立即生效（无需重启）· 右键打开菜单 · Esc 清空搜索", es: "Los cambios se aplican al instante · Clic derecho para el menú · Esc borra la búsqueda", tw: "變更立即生效 · 按右鍵開啟選單 · 按 Esc 清除搜尋", uk: "Зміни застосовуються одразу · ПКМ для меню · Esc скидає пошук"), t.dim),
+            None => (t!("Изменения применяются сразу · ПКМ для меню · Esc сбрасывает поиск", "Changes apply immediately · Right-click for menu · Esc clears search", ja: "変更は即座に反映 · 右クリックでメニュー · Esc で検索をクリア", pt: "Alterações valem na hora · Botão direito para menu · Esc limpa a pesquisa", zh: "修改立即生效（无需重启）· 右键打开菜单 · Esc 清空搜索", es: "Los cambios se aplican al instante · Clic derecho para el menú · Esc borra la búsqueda", de: "Änderungen gelten sofort · Rechtsklick für Menü · Esc leert die Suche", tw: "變更立即生效 · 按右鍵開啟選單 · 按 Esc 清除搜尋", uk: "Зміни застосовуються одразу · ПКМ для меню · Esc скидає пошук"), t.dim),
         };
         text(mem, f_sm, fmsg, RECT { left: p(SIDE_W + 24), top: ch - p(FOOT_H), right: cw - p(24), bottom: ch }, fcol, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }

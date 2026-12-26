@@ -16,7 +16,7 @@ pub(super) fn argb(color: u32, a: f32) -> u32 {
 
 /// Whether the style in use gets the aurora: White road, Ruby, Terminal and Windows 98 keep a background of their own.
 pub(super) fn aurora_style() -> bool {
-    !matches!(style::style(), Style::Road | Style::Ruby | Style::Terminal | Style::Win98)
+    !matches!(style::style(), Style::Glass | Style::Road | Style::Ruby | Style::Terminal | Style::Win98)
 }
 
 /// Runs `f` on an anti-aliased GDI+ canvas for `dc`, always releasing it afterwards. When `dc` draws into a `dib`, GDI+
@@ -67,8 +67,25 @@ unsafe fn rounded(x: f32, y: f32, w: f32, h: f32, d: f32) -> *mut GpPath {
     }
 }
 
-/// Fills a rounded (sharp when `d <= 0`) rect with opacity `a`; skips empty rects and zero alpha.
+/// The corner diameter in the Glass style: controls are round to the full, cards have one radius.
+fn turn(r: &RECT, d: i32) -> i32 {
+    if !style::frosted() || d <= 0 { return d; }
+    let (tall, dpi) = (r.bottom - r.top, APP.with(|a| a.try_borrow().map_or(96, |a| a.dpi.max(96))));
+    if tall <= 64 * dpi / 96 { tall } else { style::ROUND.card * 2 * dpi / 96 }
+}
+
+/// `fill_exact` with the corners of the style.
 pub(super) unsafe fn fill_rounded_on(g: *mut GpGraphics, r: RECT, color: u32, a: f32, d: i32) {
+    unsafe { fill_exact(g, r, color, a, turn(&r, d)) }
+}
+
+/// A piece of evening sky, for pictures of glass.
+pub(super) unsafe fn sky(g: *mut GpGraphics, r: RECT, d: i32) {
+    unsafe { gradient(g, r, 0xFF1A_5FB4, 0xFFF0_A4C0, d, true) }
+}
+
+/// Fills a rounded (sharp when `d <= 0`) rect with opacity `a`; skips empty rects and zero alpha.
+pub(super) unsafe fn fill_exact(g: *mut GpGraphics, r: RECT, color: u32, a: f32, d: i32) {
     if a <= 0.0 || r.right <= r.left || r.bottom <= r.top {
         return;
     }
@@ -108,7 +125,7 @@ unsafe fn gradient(g: *mut GpGraphics, r: RECT, from: u32, to: u32, d: i32, acro
     }
 }
 
-unsafe fn outline(g: *mut GpGraphics, r: RECT, color: u32, a: f32, width: f32, d: i32) {
+pub(super) unsafe fn outline(g: *mut GpGraphics, r: RECT, color: u32, a: f32, width: f32, d: i32) {
     unsafe {
         let mut pen = null_mut();
         if GdipCreatePen1(argb(color, a), width, UnitPixel, &mut pen) != Ok || pen.is_null() {
@@ -125,7 +142,9 @@ unsafe fn outline(g: *mut GpGraphics, r: RECT, color: u32, a: f32, width: f32, d
 /// A card on the picture. Glass: a white film, denser at the top, with a hairline edge; other styles get their own surface.
 pub(super) unsafe fn card(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
     unsafe {
-        if !t.glass {
+        if style::frosted() {
+            fill_rounded_on(g, r, t.card, 1.0, d.max(1)); // no edge: the light one is the window's
+        } else if !t.glass {
             fill_rounded_on(g, r, t.card, 1.0, d);
             outline(g, r, t.sep, 1.0, 1.0, d);
         } else if t.light {
@@ -142,12 +161,14 @@ pub(super) unsafe fn card(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
 pub(super) unsafe fn field(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32, lit: f32) {
     unsafe {
         fill_rounded_on(g, r, t.fg, if t.light { 0.045 } else { 0.085 } + 0.06 * lit, d);
+        if style::frosted() { return; }
         outline(g, r, t.fg, 0.12 + 0.14 * lit, 1.0, d);
     }
 }
 
 /// The chosen thing (a page in the sidebar, a segment, a status that is fine): a tinted film with a glowing edge.
 pub(super) unsafe fn chosen(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
+    if style::frosted() { return unsafe { fill_rounded_on(g, r, style::pal().active, 1.0, d) }; }
     let glow = if t.light { t.accent } else { mix(t.accent, WHITE, 0.35) };
     unsafe {
         if !t.square {
@@ -171,6 +192,11 @@ pub(super) unsafe fn slider(g: *mut GpGraphics, l: i32, r: i32, cy: i32, v: Opti
         let Some(v) = v else { return };
         let x = l + ((r - l) as f32 * v.clamp(0.0, 1.0)) as i32;
         gradient(g, RECT { right: x, ..bar }, argb(colors.0, 1.0), argb(colors.1, 1.0), rd(h), true);
+        if style::frosted() {
+            // a plain knob in the colour of the meter
+            let k = p(8);
+            return fill_rounded_on(g, RECT { left: x - k, top: cy - k, right: x + k, bottom: cy + k }, colors.1, 1.0, k * 2);
+        }
         let disc = |rad: i32, color: u32, a: f32| fill_rounded_on(g, RECT { left: x - rad, top: cy - rad, right: x + rad, bottom: cy + rad }, color, a, rd(rad * 2));
         disc(p(13), colors.1, 0.22);
         disc(p(10), WHITE, 0.92);
@@ -190,6 +216,12 @@ pub(super) unsafe fn switch(g: *mut GpGraphics, right: i32, cy: i32, at: Option<
             return fill_rounded_on(g, k, t.fg, 0.25, rd(h - p(4)));
         };
         fill_rounded_on(g, r, t.fg, 0.2 * (1.0 - at), rd(h));
+        if style::frosted() {
+            let (fill, ink) = style::main_button();
+            fill_rounded_on(g, r, fill, at, rd(h));
+            let x = r.left + p(3) + ((w - h) as f32 * at) as i32;
+            return fill_rounded_on(g, RECT { left: x, top: r.top + p(3), right: x + h - p(6), bottom: r.bottom - p(3) }, mix(t.fg, ink, at), 1.0, rd(h - p(6)));
+        }
         let end = if warm { rgb(255, 205, 140) } else { blue(t).1 };
         gradient(g, r, argb(t.accent, at), argb(mix(t.accent, end, if warm { 0.75 } else { 0.35 }), at), rd(h), true);
         let x = r.left + p(2) + ((w - h) as f32 * at) as i32;
@@ -200,11 +232,12 @@ pub(super) unsafe fn switch(g: *mut GpGraphics, right: i32, cy: i32, at: Option<
 
 /// The colours of the sound's sliders: indigo to lilac, the style's own accent on the square ones.
 pub(super) fn sound(t: &Theme) -> (u32, u32) {
-    if t.square { blue(t) } else { (rgb(112, 112, 242), rgb(196, 170, 255)) }
+    if t.square || style::frosted() { blue(t) } else { (rgb(112, 112, 242), rgb(196, 170, 255)) }
 }
 
 /// The colours of the screen's slider and of a switch that is on.
 pub(super) fn blue(t: &Theme) -> (u32, u32) {
+    if style::frosted() { return (t.accent, t.accent); }
     (t.accent, mix(t.accent, if t.glass { rgb(200, 245, 255) } else { WHITE }, 0.65))
 }
 

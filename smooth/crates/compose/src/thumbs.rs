@@ -14,7 +14,7 @@ type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PR
 /// the pictures still work, only their corners are square.
 fn shared() -> Option<Shared> {
     unsafe {
-        let f = GetProcAddress(GetModuleHandleW(w!("dwmapi.dll")).ok()?, PCSTR(147 as _))?;
+        let f = GetProcAddress(LoadLibraryExW(w!("dwmapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?, PCSTR(147 as _))?;
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Shared>(f))
     }
 }

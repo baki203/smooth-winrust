@@ -15,10 +15,11 @@ const HIDE_MS: u32 = 2000;
 const OPACITY: u8 = 235;
 
 /// From left to right. The glyphs are in Segoe Fluent Icons and Segoe MDL2 Assets.
-const BUTTONS: [(KeyAction, Action, &str); 3] = [
-    (KeyAction::Prev, Action::PhotoPrev, "\u{E76B}"),
-    (KeyAction::Rotate(true), Action::PhotoRotateCw, "\u{E7AD}"),
-    (KeyAction::Next, Action::PhotoNext, "\u{E76C}"),
+const BUTTONS: [(KeyAction, Option<Action>, &str); 4] = [
+    (KeyAction::Prev, Some(Action::PhotoPrev), "\u{E76B}"),
+    (KeyAction::Rotate(true), Some(Action::PhotoRotateCw), "\u{E7AD}"),
+    (KeyAction::Full, None, "\u{E740}"),
+    (KeyAction::Next, Some(Action::PhotoNext), "\u{E76C}"),
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -31,26 +32,25 @@ struct Bar {
 thread_local! { static BAR: Cell<Bar> = const { Cell::new(Bar { shown: false, hot: None, pressed: None, at: (-1, -1) }) } }
 
 /// The buttons side by side at the bottom centre; None when the window is too small for them.
-fn layout(cw: i32, ch: i32, dpi: i32) -> Option<[RECT; 3]> {
+fn layout(cw: i32, ch: i32, dpi: i32) -> Option<[RECT; 4]> {
     let (side, margin) = (44 * dpi / 96, 16 * dpi / 96);
-    let (left, top) = ((cw - side * 3) / 2, ch - margin - side);
+    let (left, top) = ((cw - side * 4) / 2, ch - margin - side);
     // the hint needs its room above them
-    (left >= margin && top >= side + margin).then(|| [0, 1, 2].map(|i| RECT { left: left + side * i, top, right: left + side * (i + 1), bottom: top + side }))
+    (left >= margin && top >= side + margin).then(|| [0, 1, 2, 3].map(|i| RECT { left: left + side * i, top, right: left + side * (i + 1), bottom: top + side }))
 }
 
-fn hit(rects: &[RECT; 3], (x, y): (i32, i32)) -> Option<usize> {
+fn hit(rects: &[RECT; 4], (x, y): (i32, i32)) -> Option<usize> {
     rects.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
 
 /// Which buttons do something for picture `idx` of `count`; the others are greyed out.
-fn enabled(idx: usize, count: usize, picture: bool) -> [bool; 3] {
-    [idx > 0, picture, idx + 1 < count]
+fn enabled(idx: usize, count: usize, picture: bool) -> [bool; 4] {
+    [idx > 0, picture, picture, idx + 1 < count]
 }
 
 /// The button at a client point; none in an empty window, which shows no buttons.
 fn at(hwnd: HWND, p: (i32, i32)) -> Option<usize> {
-    let mut rc: RECT = unsafe { std::mem::zeroed() };
-    unsafe { GetClientRect(hwnd, &mut rc) };
+    let rc = winrust_common::glass::frame::content(hwnd);
     let dpi = APP.with_borrow(|a| (!a.files.is_empty()).then_some(a.dpi))?;
     hit(&layout(rc.right, rc.bottom, dpi)?, p)
 }
@@ -123,13 +123,17 @@ fn hint(i: usize) -> String {
     let text = match does {
         KeyAction::Prev => t!("Предыдущее фото", "Previous picture", ja: "前の画像", pt: "Foto anterior", zh: "上一张", es: "Imagen anterior", de: "Vorheriges Bild", fr: "Image précédente", tr: "Önceki resim", tw: "上一張相片", ko: "이전 사진", uk: "Попереднє фото"),
         KeyAction::Next => t!("Следующее фото", "Next picture", ja: "次の画像", pt: "Próxima foto", zh: "下一张", es: "Imagen siguiente", de: "Nächstes Bild", fr: "Image suivante", tr: "Sonraki resim", tw: "下一張相片", ko: "다음 사진", uk: "Наступне фото"),
+        KeyAction::Full if crate::full::is_full() => t!("Выйти из полного экрана", "Leave full screen", de: "Vollbild verlassen"),
+        KeyAction::Full => t!("Во весь экран", "Full screen", de: "Vollbild"),
         _ => t!("Повернуть по часовой", "Rotate clockwise", ja: "右に回転", pt: "Girar no sentido horário", zh: "顺时针旋转", es: "Girar a la derecha", de: "Im Uhrzeigersinn drehen", fr: "Faire pivoter à droite", tr: "Sağa döndür", tw: "順時針旋轉", ko: "시계 방향으로 회전", uk: "Повернути за годинниковою"),
     };
+    let Some(action) = action else { return format!("{text}  (F11)") };
     let key = shortcuts::get(action);
     if key.is_none() { text.into() } else { format!("{text}  ({})", key.format()) }
 }
 
 fn round(dc: HDC, r: RECT, radius: i32, back: u32, border: u32) {
+    if winrust_common::style::frosted() { return unsafe { winrust_common::glass::draw::round(dc, r, back, r.bottom - r.top) }; }
     let radius = if style().square() { 0 } else { radius };
     unsafe {
         let (pen, brush) = (CreatePen(PS_SOLID, 1, border), CreateSolidBrush(back));
@@ -177,15 +181,15 @@ pub(crate) fn draw(dc: HDC, cw: i32, ch: i32) {
     let Some((on, dpi, font)) = APP.with_borrow(|a| (b.shown && !a.files.is_empty()).then(|| (enabled(a.idx, a.files.len(), a.img.is_some()), a.dpi, a.font as HFONT))) else { return };
     let Some(rects) = layout(cw, ch, dpi) else { return };
     let (p, px) = (pal(), |v: i32| v * dpi / 96);
-    let bar = RECT { right: rects[2].right, ..rects[0] };
-    let icons = unsafe { CreateFontW(-px(18), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(icon_face()).as_ptr()) };
+    let bar = RECT { right: rects[3].right, ..rects[0] };
+    let icons = unsafe { CreateFontW(-px(18), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, winrust_common::style::text_quality(), 0, wide(icon_face()).as_ptr()) };
     panel(dc, bar, px(16), |dc| {
         for (i, r) in rects.into_iter().enumerate() {
             if on[i] && b.hot == Some(i) {
                 let back = if b.pressed == Some(i) { p.active } else { p.hover };
                 round(dc, RECT { left: r.left + px(4), top: r.top + px(4), right: r.right - px(4), bottom: r.bottom - px(4) }, px(10), back, back);
             }
-            text(dc, BUTTONS[i].2, r, if on[i] { p.text } else { mix(p.bg, p.text, 0.3) }, icons);
+            text(dc, if BUTTONS[i].0 == KeyAction::Full && crate::full::is_full() { "\u{E73F}" } else { BUTTONS[i].2 }, r, if on[i] { p.text } else { mix(p.bg, p.text, 0.3) }, icons);
         }
     });
     unsafe { DeleteObject(icons as _) };
@@ -212,7 +216,7 @@ mod tests {
     fn the_buttons_sit_centred_at_the_bottom_and_grow_with_the_dpi() {
         for (dpi, side, margin) in [(96, 44, 16), (144, 66, 24), (192, 88, 32)] {
             let r = layout(1280, 800, dpi).expect("room for the buttons");
-            assert_eq!((r[0].left, r[2].right), ((1280 - side * 3) / 2, (1280 + side * 3) / 2));
+            assert_eq!((r[0].left, r[3].right), ((1280 - side * 4) / 2, (1280 + side * 4) / 2));
             assert!(r.iter().all(|r| (r.right - r.left, r.bottom - r.top, r.bottom) == (side, side, 800 - margin)));
         }
     }
@@ -232,17 +236,17 @@ mod tests {
             assert_eq!(hit(&r, (b.right - 1, b.bottom - 1)), Some(i));
         }
         assert_eq!(hit(&r, (r[0].left - 1, r[0].top)), None);
-        assert_eq!(hit(&r, (r[2].right, r[2].top)), None);
+        assert_eq!(hit(&r, (r[3].right, r[3].top)), None);
         assert_eq!(hit(&r, (r[1].left, r[1].top - 1)), None);
         assert_eq!(hit(&r, (r[1].left, r[1].bottom)), None);
     }
 
     #[test]
     fn a_button_with_nothing_to_do_is_greyed_out() {
-        assert_eq!(enabled(0, 1, true), [false, true, false]); // the only picture of its folder
-        assert_eq!(enabled(0, 3, true), [false, true, true]);
-        assert_eq!(enabled(1, 3, true), [true, true, true]);
-        assert_eq!(enabled(2, 3, true), [true, true, false]);
-        assert_eq!(enabled(1, 3, false), [true, false, true]); // a file that cannot be shown
+        assert_eq!(enabled(0, 1, true), [false, true, true, false]); // the only picture of its folder
+        assert_eq!(enabled(0, 3, true), [false, true, true, true]);
+        assert_eq!(enabled(1, 3, true), [true, true, true, true]);
+        assert_eq!(enabled(2, 3, true), [true, true, true, false]);
+        assert_eq!(enabled(1, 3, false), [true, false, false, true]); // a file that cannot be shown
     }
 }

@@ -155,6 +155,7 @@ pub struct Data {
     pub cpu_kernel: f32,
     pub mem_pct: f32,
     pub ticks: u32,
+    pub counted: bool, // the counters behind disk, network and graphics have answered (or never will)
     /// Целые секунды с запуска, накопленные из длительности тактов: по ним идут периодические задачи, а не по номеру
     /// такта, иначе частота обновления ускоряла бы или замедляла их. `prev_secs` — значение до текущего такта.
     pub secs: u32,
@@ -249,6 +250,7 @@ impl Data {
             cpu_kernel: 0.0,
             mem_pct: 0.0,
             ticks: 0,
+            counted: false,
             secs: 0,
             prev_secs: 0,
             sec_carry: 0.0,

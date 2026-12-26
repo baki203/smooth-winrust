@@ -92,7 +92,7 @@ fn main() {
             ..zeroed()
         };
         RegisterClassW(&wc);
-        let title = wide(t!("Горячие клавиши WinRust", "WinRust Shortcuts", ja: "WinRust ショートカット", pt: "Atalhos da WinRust", zh: "WinRust 快捷键设置", es: "Atajos de WinRust", tw: "WinRust 快速鍵", uk: "Гарячі клавіші WinRust"));
+        let title = wide(t!("Горячие клавиши WinRust", "WinRust Shortcuts", ja: "WinRust ショートカット", pt: "Atalhos da WinRust", zh: "WinRust 快捷键设置", es: "Atajos de WinRust", de: "WinRust-Tastenkürzel", tw: "WinRust 快速鍵", uk: "Гарячі клавіші WinRust"));
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -118,6 +118,7 @@ fn main() {
             ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
             ChangeWindowMessageFilterEx(hwnd, winrust_common::style::msg(), MSGFLT_ALLOW, null_mut());
             frame(hwnd);
+            winrust_common::glass::frame::adopt(hwnd, winrust_common::glass::frame::Dress { glyph: "\u{E765}", below: true, ..Default::default() });
         }
         let mut m: MSG = zeroed();
         while winrust_common::msg::next(&mut m) {

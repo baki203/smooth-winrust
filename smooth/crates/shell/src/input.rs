@@ -514,17 +514,17 @@ impl App {
         match s {
             Slide::Volume => {
                 if self.st.sound.muted && v > 0.0 {
-                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                    self.to.audio.send(audio::Cmd::ToggleMute);
                 }
                 (self.st.sound.volume, self.st.sound.muted) = (v, false);
-                let _ = self.to.audio.send(audio::Cmd::Volume(v));
+                self.to.audio.send(audio::Cmd::Volume(v));
                 self.dirty |= topic::SOUND;
             }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
                 }
-                let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
+                self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.dirty |= topic::SOUND;
             }
             Slide::Brightness(m) => {
@@ -547,7 +547,7 @@ impl App {
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
-            let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+            self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
         }
     }
 
@@ -619,7 +619,7 @@ impl App {
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
-        let _ = self.to.audio.send(audio::Cmd::Step(steps));
+        self.to.audio.send(audio::Cmd::Step(steps));
         self.st.sound.volume = (self.st.sound.volume + steps as f32 / 100.0).clamp(0.0, 1.0);
         if steps > 0 {
             self.st.sound.muted = false;
@@ -992,7 +992,7 @@ impl App {
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
-                let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                self.to.audio.send(audio::Cmd::ToggleMute);
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }

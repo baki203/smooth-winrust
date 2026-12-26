@@ -18,7 +18,7 @@ fn card_title_font(dpi: i32, mono: bool) -> isize {
             unsafe { DeleteObject(f as _) };
         }
         let face = winrust_common::style::ui_face();
-        let nf = unsafe { CreateFontW(-((13.5 * dpi as f32 / 96.0).round() as i32), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize };
+        let nf = unsafe { CreateFontW(-((13.5 * dpi as f32 / 96.0).round() as i32), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, winrust_common::style::text_quality(), 0, wide(face).as_ptr()) as isize };
         cell.set((dpi, mono, nf));
         nf
     })
@@ -36,7 +36,7 @@ pub(crate) unsafe fn paint_home(dc: HDC, a: &App, t: &Theme, cw: i32, ch: i32, s
     let small = a.fonts[3];
     let card_title = card_title_font(a.dpi, a.mono);
     unsafe {
-        let glyph = if t.light { rgb(0, 120, 212) } else { rgb(110, 205, 255) };
+        let glyph = if winrust_common::style::frosted() { t.fg } else if t.light { rgb(0, 120, 212) } else { rgb(110, 205, 255) };
         let sub_fg = mix(t.dim, t.fg, 0.12);
         let hint = mix(t.dim, t.fg, 0.48);
         let list = shown_cards();

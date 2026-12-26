@@ -8,8 +8,26 @@ use super::*;
 pub(crate) unsafe fn paint(hwnd: HWND) {
     unsafe {
         refresh_fonts();
+        let parts = winrust_common::roll::stale(hwnd);
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
+        let hz = frame::display_refresh_hz(hwnd);
+        fx::FX.with_borrow_mut(|f| f.begin(hz));
+        for r in parts { part(hwnd, dc, r); }
+        EndPaint(hwnd, &ps);
+        // the next frame, at the display's own rate, only while something moves
+        let moving = fx::FX.with_borrow(|f| f.moving());
+        frame::set_animating(hwnd, hz, moving);
+        if !moving {
+            fx::FX.with_borrow_mut(|f| f.idle());
+        }
+    }
+}
+
+/// Paints the part `part` of the window and copies it to `dc`: the window's own, or a strip that is on its way there.
+pub(crate) unsafe fn part(hwnd: HWND, dc: HDC, part: RECT) {
+    if part.right <= part.left || part.bottom <= part.top { return; }
+    unsafe {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let (cw, ch) = (rc.right, rc.bottom);
@@ -27,8 +45,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         });
         let old = SelectObject(mem, bmp);
         let t = theme();
-        let hz = frame::display_refresh_hz(hwnd);
-        fx::FX.with_borrow_mut(|f| f.begin(hz));
+        let whole = SaveDC(mem);
+        IntersectClipRect(mem, part.left, part.top, part.right, part.bottom);
+        let cut = |r: RECT| RECT { left: r.left.max(part.left), top: r.top.max(part.top), right: r.right.min(part.right), bottom: r.bottom.min(part.bottom) };
         let has = |id: i32| !GetDlgItem(hwnd, id).is_null();
         let (searching, app_search) = (has(sidebar::NAV_SEARCH), has(APP_SEARCH));
         APP.with_borrow(|a| {
@@ -40,40 +59,37 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             // the view comes in a little from below; no highlight while the rows move under the pointer
             let hover = a.hover.filter(|_| scroll == p(target));
             let scroll = scroll - ((1.0 - come) * p(14) as f32) as i32;
-            let mut ink = Ink::new(view, come);
+            let seen = |r: &RECT| RectVisible(mem, r) != 0;
+            let mut ink = Ink::new(cut(view), come);
             let saved = SaveDC(mem);
             IntersectClipRect(mem, view.left, view.top, view.right, view.bottom);
-            if a.home {
+            if !seen(&view) {
+                // only the sidebar or the title is painted
+            } else if a.home {
                 overview::paint(mem, a, &t, cw, ch, scroll, &mut ink);
             } else if a.page == SECURITY_PAGE && security::is_home() {
                 security::paint_home(mem, a, &t, cw, ch, scroll);
-            } else {
-                paint_rows(mem, a, t, view, scroll, hover, &mut ink);
+            } else if part.left < col(cw, a.dpi).1 {
+                paint_rows(mem, a, t, RECT { top: cut(view).top, bottom: cut(view).bottom, ..view }, scroll, hover, &mut ink);
             }
             RestoreDC(mem, saved);
             glass::fade(mem, view, 1.0 - come);
-            (ink.clip, ink.alpha) = (rc, 1.0);
-            paint_header(mem, a, &t, cw, app_search, &mut ink);
-            sidebar::paint(mem, a, &t, ch, searching, &mut ink);
+            (ink.clip, ink.alpha) = (part, 1.0);
+            if seen(&RECT { left: p(SIDE), top: 0, right: cw, bottom: p(HEAD) }) { paint_header(mem, a, &t, cw, app_search, &mut ink); }
+            if seen(&RECT { left: 0, top: 0, right: p(SIDE) + 1, bottom: ch }) { sidebar::paint(mem, a, &t, ch, searching, &mut ink); }
             if let Some(r) = chrome::thumb_rect(a, cw, ch) {
                 let k = if a.thumb.is_some() { 0.5 } else { 0.25 };
                 glass::with_canvas(mem, |g| glass::fill_rounded_on(g, r, t.fg, k, if t.square { 0 } else { r.right - r.left }));
             }
-            chrome::paint_buttons(mem, a, &t, cw, IsZoomed(hwnd) != 0, &mut ink);
-            ink.flush(mem, rc, a);
+            if !winrust_common::style::frosted() { chrome::paint_buttons(mem, a, &t, cw, IsZoomed(hwnd) != 0, &mut ink); }
+            ink.flush(mem, part, a);
             paint_bar(mem, a, &t, cw, ch);
             paint_pick(mem, a, &t, cw, ch);
         });
-        BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        RestoreDC(mem, whole);
+        winrust_common::glass::child::show_part(hwnd, dc, &part, mem);
         SelectObject(mem, old);
         DeleteDC(mem);
-        EndPaint(hwnd, &ps);
-        // the next frame, at the display's own rate, only while something moves
-        let moving = fx::FX.with_borrow(|f| f.moving());
-        frame::set_animating(hwnd, hz, moving);
-        if !moving {
-            fx::FX.with_borrow_mut(|f| f.idle());
-        }
     }
 }
 
@@ -98,7 +114,7 @@ unsafe fn paint_header(mem: HDC, a: &App, t: &Theme, cw: i32, app_search: bool, 
                 glass::field(g, box_r, t, rd(16), 0.0);
                 glass::fill_rounded_on(g, inset(box_r, 1), t.card, 1.0, rd(16) - 2); // the solid colour of the edit control in it
             });
-            ink.icon(14.0, "\u{E721}", RECT { right: ed.left, ..box_r }, t.dim, DT_CENTER);
+            ink.icon(14.0, "\u{E721}", RECT { left: box_r.left + if winrust_common::style::frosted() { p(6) } else { 0 }, right: ed.left, ..box_r }, t.dim, DT_CENTER);
         }
         let (name, sub) = if a.home {
             (overview::title().to_string(), overview::subtitle())
