@@ -124,16 +124,9 @@ pub fn busy() -> bool {
     RUNNING.load(Relaxed)
 }
 
-/// Puts a job thread into background mode: its disk I/O gets the lowest priority and its CPU priority is lowered, so a
-/// long copy or delete yields to the window, the taskbar and other programs instead of starving them.
-fn background_io() {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-}
-
-/// For copying: only the CPU priority is lowered. With background I/O a 1 GB copy took 27 s on a disk other programs were
+/// For the threads of a job: only the CPU priority is lowered, so it yields to the window and other programs. With background I/O a 1 GB copy took 27 s on a disk other programs were
 /// using, where Explorer's took 6 s: whoever waits for a copy wants it to take its turn at the disk.
-fn polite_cpu() {
+pub(crate) fn polite_cpu() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
@@ -256,11 +249,11 @@ use copy::{Copied, changed_since_copy, copy_now, finish_move_with};
 pub use delete::{delete, recycle_delete};
 pub(crate) use delete::{recycle_modal};
 #[cfg(test)]
-use delete::{recycle_with};
+use delete::{delete_now, recycle_with};
 #[cfg(test)]
 use under::Under;
 pub use volume::{copy};
-pub(crate) use volume::{clear_seek_cache, seek_penalty, long_path};
+pub(crate) use volume::{clear_seek_cache, seek_penalty, long_path, unpack_threads};
 #[cfg(test)]
 use volume::{BIG, SEEK_CACHE, copy_file, drive_slot};
 pub use walk::{free_name, can_fast_copy, clashes, writable, same_volume};
@@ -890,6 +883,28 @@ mod tests {
         let t = Instant::now();
         zip_now(std::slice::from_ref(&small), &root.join("ours.zip"), &Progress::new(String::new())).unwrap();
         println!("BENCH zip small: ours {:.2} s", t.elapsed().as_secs_f64());
+    }
+
+    /// Unpacking and deleting 5,000 files, five times: `set RX_ZIP=<folder>`, then `... --release bench_unpack -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_unpack() {
+        let Some(src) = std::env::var_os("RX_ZIP").map(PathBuf::from) else { return };
+        let (zip, out) = (src.with_extension("unpack.zip"), src.with_extension("unpacked"));
+        let _ = fs::remove_file(&zip);
+        zip_now(std::slice::from_ref(&src), &zip, &Progress::new(String::new())).unwrap();
+        for _ in 0..5 {
+            let t = Instant::now();
+            extract_one(&zip, &out).unwrap();
+            let unpacked = t.elapsed();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let t = Instant::now();
+            delete_now(std::slice::from_ref(&out), &Progress::new(String::new())).map_err(|e| e.message).unwrap();
+            println!("BENCH unpack {:.2} s, delete {:.2} s", unpacked.as_secs_f64(), t.elapsed().as_secs_f64());
+            assert!(!out.exists());
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let _ = fs::remove_file(&zip);
     }
 
     /// Copying small files within one disk: `set RX_ZIP=<folder>`, then `... --release bench_copy -- --ignored --nocapture`

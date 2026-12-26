@@ -1,7 +1,7 @@
 //! Our own ZIP: CRC-32, inflate, deflate (LZ77 + dynamic Huffman) and the container with ZIP64. No crates.
 //! shortcuts: encrypted entries and methods other than stored / deflate are refused (upgrade when someone needs them); a sample
 //! with random-looking bytes is stored without trying to compress it, so a repeated random block would not be squeezed.
-use std::io::{Read, Write};
+use std::io::Read;
 #[cfg(test)]
 use std::{fs, io, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
@@ -61,6 +61,7 @@ mod write;
 use deflate::{deflate, CHUNK};
 #[cfg(test)]
 use inflate::{copy_match, inflate};
+mod unpack;
 pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with};
 mod pack;
 pub use pack::{Packer, Prepared};
@@ -332,6 +333,39 @@ mod tests {
         assert_eq!(decode_name("\u{6700}\u{65b0}\u{7248}.txt".as_bytes(), 0x800, 936), "\u{6700}\u{65b0}\u{7248}.txt");
         assert_eq!(decode_name("\u{e9}.txt".as_bytes(), 0, 936), "\u{e9}.txt");
         assert_eq!(decode_name(b"caf\x82.txt", 0x800, 936), "caf\u{fffd}.txt");
+    }
+
+    #[test]
+    fn many_files_come_out_whole_and_none_over_another() {
+        let d = tmp("many");
+        fs::write(d.join("big"), sample(18 << 20, 5)).unwrap(); // started before the small ones, wherever it is
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        for i in 0..400u32 {
+            fs::write(d.join("x"), sample(i as usize * 37, i)).unwrap();
+            w.add_prepared(prepare(format!("f{}/{i}.txt", i % 7), &d.join("x")).unwrap()).unwrap();
+        }
+        w.add_prepared(prepare("big".into(), &d.join("big")).unwrap()).unwrap();
+        for (name, text) in [("same.txt", "first"), ("same (2).txt", "own name"), ("SAME.txt", "second"), ("same.txt", "third")] {
+            fs::write(d.join("x"), text).unwrap();
+            w.add_prepared(prepare(name.into(), &d.join("x")).unwrap()).unwrap();
+        }
+        w.finish().unwrap();
+        let (mut total, mut seen) = (0, 0);
+        extract(&d.join("o.zip"), &d.join("out"), |t| total = t, |n| { seen += n; true }).unwrap();
+        assert_eq!(total, seen);
+        for i in 0..400u32 { assert!(fs::read(d.join(format!("out/f{}/{i}.txt", i % 7))).unwrap() == sample(i as usize * 37, i), "{i}"); }
+        assert!(fs::read(d.join("out/big")).unwrap() == sample(18 << 20, 5));
+        for (name, text) in [("same.txt", "first"), ("same (2).txt", "own name"), ("same (3).txt", "second"), ("same (4).txt", "third")] {
+            let found = fs::read_to_string(d.join("out").join(name)).unwrap_or_else(|_| fs::read_to_string(d.join("out").join(name.to_uppercase())).unwrap());
+            assert_eq!(found, text, "{name}");
+        }
+        // a damaged one ends it, whichever thread meets it
+        let mut z = fs::read(d.join("o.zip")).unwrap();
+        let at = z.windows(8).position(|w| w == b"f3/3.txt").unwrap() + 20;
+        z[at] ^= 0x55;
+        fs::write(d.join("bad.zip"), z).unwrap();
+        assert!(extract(&d.join("bad.zip"), &d.join("out2"), |_| {}, |_| true).unwrap_err().starts_with("f3/3.txt"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

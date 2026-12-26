@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.10.1
+
+### Better
+
+- Unpacking a ZIP takes less than half the time, deleting many files a quarter.
+- WinRust Settings opens in half the time.
+
 ## 0.10.0
 
 ### Better

@@ -132,6 +132,9 @@ pub(super) fn small_threads(from: &[PathBuf], to: &Path) -> usize {
     if from.iter().map(|p| seek_probe(p)).chain([seek_probe(to)]).all(|p| p == Some(false)) { 8 } else { io_threads(from, Some(to)) }
 }
 
+/// Threads for unpacking `archive` into the folder `out`.
+pub(crate) fn unpack_threads(archive: &Path, out: &Path) -> usize { small_threads(&[archive.to_path_buf()], out) }
+
 /// Null-terminated wide path for the Win32 file calls. Close to MAX_PATH it gets the \\?\ prefix (\\?\UNC\ for a share), as std::fs
 /// does for its own calls; shorter paths stay as they are. The prefix turns off normalization, so the path is made absolute first.
 pub(crate) fn long_path(p: &Path) -> Vec<u16> {

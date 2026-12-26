@@ -14,6 +14,8 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 - Copies files with normal instead of background disk priority.
 - Searches its file index with a filter over pairs of letters and AVX2, and keeps each name only once: faster answers, less memory.
 - Packs and copies many small files with fewer calls to Windows for each file.
+- Unpacks ZIP files and deletes folders on several threads. Deleting no longer runs with background disk priority.
+- Settings opens without asking for the power mode first, which took half of its start.
 - Keeps the next folder window ready, hidden and empty. `RX_STANDBY=0` in the environment switches that off.
 - Has the styles Lagoon and Sakura already, taken from WinRust's development version (commit `004cd38`).
 - Updates itself from this repository, with a signing key of its own. Bug reports go here, too.

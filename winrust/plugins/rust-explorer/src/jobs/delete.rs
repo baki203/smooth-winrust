@@ -2,8 +2,7 @@ use super::*;
 use super::copy::{remove_entry};
 use super::volume::{io_threads};
 use super::walk::{JobError, JobProduct, begin, complete, outermost, spawn, walk_in};
-use crate::exact as fs;
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering::Relaxed}}};
 use winrust_common::{t, tf};
 use crate::undo::UndoAction;
 
@@ -12,72 +11,69 @@ use crate::undo::UndoAction;
 /// as links, never followed. Used for permanent deletes of large trees.
 pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
     let what = t!("Удаление", "Deleting", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", uk: "Видалення").to_string();
-    spawn(h, what, move |p| {
-        let from = outermost(&from); // else what is inside a chosen folder is listed twice and reported as not deleted
-        let mut entries = vec![];
-        for src in &from {
-            if !p.wait() { return Ok(JobProduct::Invalidate); }
-            walk_in(src, PathBuf::new(), &mut entries, Some(&p.cancel), true).map_err(|e| JobError { message: format!("{}: {e}", src.display()), invalidate_undo: false })?;
-            if p.cancelled() { return Ok(JobProduct::Invalidate); } // nothing was removed yet
-        }
-        let files: Vec<PathBuf> = entries.iter().filter(|e| e.2.is_some()).map(|e| e.0.clone()).collect();
-        let folders: Vec<PathBuf> = entries.iter().filter(|e| e.2.is_none()).map(|e| e.0.clone()).collect();
-        p.total_files.store(files.len() as u64, Relaxed);
-        p.total_bytes.store(files.iter().filter_map(|p| fs::symlink_metadata(p).ok().map(|m| m.len())).sum(), Relaxed);
-        let threads = io_threads(&from, None);
-        let next = AtomicU64::new(0);
-        let errors: Mutex<Vec<String>> = Mutex::new(vec![]);
-        let keep = Mutex::new(std::collections::HashSet::<PathBuf>::new());
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    background_io();
-                    while p.wait() {
-                        let Some(path) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
-                        if !p.wait() { break; }
-                        p.set_current(path);
-                        let len = fs::symlink_metadata(path).ok().map(|m| m.len()).unwrap_or(0);
-                        match p.run_item(path, || remove_entry(path, false)) {
-                            Ok(true) => {
-                                p.bytes.fetch_add(len, Relaxed);
-                                p.files.fetch_add(1, Relaxed);
-                            }
-                            Ok(false) => {
-                                keep.lock().unwrap_or_else(|e| e.into_inner()).extend(path.ancestors().skip(1).map(Path::to_owned));
-                                p.total_bytes.fetch_sub(len, Relaxed);
-                                p.total_files.fetch_sub(1, Relaxed);
-                            }
-                            Err(e) => errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", path.display())),
-                        }
-                    }
-                });
+    spawn(h, what, move |p| delete_now(&from, p))
+}
+
+pub(super) fn delete_now(from: &[PathBuf], p: &Progress) -> Result<JobProduct, JobError> {
+    let from = outermost(from); // else what is inside a chosen folder is listed twice and reported as not deleted
+    let mut entries = vec![];
+    for src in &from {
+        if !p.wait() { return Ok(JobProduct::Invalidate); }
+        walk_in(src, PathBuf::new(), &mut entries, Some(&p.cancel), true).map_err(|e| JobError { message: format!("{}: {e}", src.display()), invalidate_undo: false })?;
+        if p.cancelled() { return Ok(JobProduct::Invalidate); } // nothing was removed yet
+    }
+    let files: Vec<(&Path, u64)> = entries.iter().filter_map(|e| Some((e.0.as_path(), e.2?))).collect();
+    let mut folders: Vec<(&Path, usize)> = entries.iter().filter(|e| e.2.is_none()).map(|e| (e.0.as_path(), e.0.components().count())).collect();
+    p.total_files.store(files.len() as u64, Relaxed);
+    p.total_bytes.store(files.iter().map(|f| f.1).sum(), Relaxed);
+    let threads = io_threads(&from, None);
+    let errors: Mutex<Vec<String>> = Mutex::new(vec![]);
+    let keep = Mutex::new(std::collections::HashSet::<PathBuf>::new()); // folders that still hold something
+    let kept = |path: &Path| keep.lock().unwrap_or_else(|e| e.into_inner()).extend(path.ancestors().skip(1).map(Path::to_owned));
+    let failed = |path: &Path, e: std::io::Error| errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", path.display()));
+    on_threads(threads, &files, p, &|&(path, len)| {
+        p.set_current(path);
+        match p.run_item(path, || remove_entry(path, false)) {
+            Ok(true) => {
+                p.bytes.fetch_add(len, Relaxed);
+                p.files.fetch_add(1, Relaxed);
             }
-        });
-        if p.cancelled() {
-            return Ok(JobProduct::Invalidate); // stop: the list refreshes to show what is already gone
+            Ok(false) => {
+                kept(path);
+                p.total_bytes.fetch_sub(len, Relaxed);
+                p.total_files.fetch_sub(1, Relaxed);
+            }
+            Err(e) => failed(path, e),
         }
-        // deepest first so children are gone before their parent
-        let mut folders = folders;
-        let mut keep = keep.into_inner().unwrap_or_else(|e| e.into_inner());
-        folders.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-        for dir in &folders {
-            if !p.wait() { return Ok(JobProduct::Invalidate); }
-            if keep.contains(dir) { continue; }
+    });
+    // deepest first so children are gone before their parent; those of one depth do not hold each other up
+    folders.sort_by_key(|f| std::cmp::Reverse(f.1));
+    for level in folders.chunk_by(|a, b| a.1 == b.1) {
+        on_threads(threads, level, p, &|&(dir, _)| {
+            if keep.lock().unwrap_or_else(|e| e.into_inner()).contains(dir) { return; }
             p.set_current(dir);
             match p.run_item(dir, || remove_entry(dir, true)) {
-                Ok(false) => keep.extend(dir.ancestors().skip(1).map(Path::to_owned)),
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", dir.display()));
-                }
+                Ok(false) => kept(dir),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => failed(dir, e),
                 _ => {}
             }
-        }
-        let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
-        if !errors.is_empty() {
-            return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht löschen: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", uk: "Не видалено: {}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
-        }
-        Ok(JobProduct::Invalidate)
-    })
+        });
+    }
+    if p.cancelled() { return Ok(JobProduct::Invalidate); } // the list refreshes to show what is already gone
+    let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
+    if !errors.is_empty() {
+        return Err(JobError { message: tf!("Не удалено: {}", "Could not delete: {}", ja: "削除できませんでした: {}", pt: "Não foi possível excluir: {}", zh: "无法删除：{}", es: "No se pudo eliminar: {}", de: "Konnte nicht löschen: {}", fr: "Impossible de supprimer : {}", tr: "Silinemedi: {}", tw: "無法刪除：{}", uk: "Не видалено: {}", errors[..errors.len().min(5)].join("\n")), invalidate_undo: true });
+    }
+    Ok(JobProduct::Invalidate)
+}
+
+/// Calls `work` for each item, on up to `threads` threads. Stops when the job is cancelled.
+fn on_threads<T: Sync>(threads: usize, items: &[T], p: &Progress, work: &(impl Fn(&T) + Sync)) {
+    let next = AtomicUsize::new(0);
+    let run = || while p.wait() && let Some(item) = items.get(next.fetch_add(1, Relaxed)) { work(item) };
+    let threads = threads.min(items.len());
+    if threads < 2 { return run(); }
+    std::thread::scope(|s| for _ in 0..threads { s.spawn(|| { polite_cpu(); run() }); });
 }
 
 fn recycle_title() -> String {

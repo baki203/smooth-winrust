@@ -163,12 +163,6 @@ pub fn inflate<R: Read, W: Write>(r: R, w: &mut W, progress: &mut dyn FnMut(u64)
         }
         Ok(())
     };
-    let fixed = {
-        let mut l = [8u8; 288];
-        l[144..256].fill(9);
-        l[256..280].fill(7);
-        (Table::new(&l)?, Table::new(&[5u8; 30])?)
-    };
     loop {
         let last = b.bits(1)? == 1;
         match b.bits(2)? {
@@ -186,6 +180,13 @@ pub fn inflate<R: Read, W: Write>(r: R, w: &mut W, progress: &mut dyn FnMut(u64)
             t @ (1 | 2) => {
                 let dynamic;
                 let (lt, dt) = if t == 1 {
+                    static FIXED: std::sync::OnceLock<(Table, Table)> = std::sync::OnceLock::new();
+                    let fixed = FIXED.get_or_init(|| {
+                        let mut l = [8u8; 288];
+                        l[144..256].fill(9);
+                        l[256..280].fill(7);
+                        (Table::new(&l).unwrap(), Table::new(&[5u8; 30]).unwrap())
+                    });
                     (&fixed.0, &fixed.1)
                 } else {
                     let (hlit, hdist, hclen) = (b.bits(5)? as usize + 257, b.bits(5)? as usize + 1, b.bits(4)? as usize + 4);
