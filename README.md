@@ -57,16 +57,16 @@ Installing an original version of either program over this one undoes the change
 Everything below ran on one PC on 26 December 2026: Ryzen 9 5900X, NVMe SSD, Windows 11 build 26300, three monitors, Defender on.
 "Original" is WinRust 0.8.9 without our changes, on the same PC and the same files.
 
-| | Windows | Original | Smooth + WinRust 0.10.1 | against Windows | against the original |
+| | Windows | Original | Smooth + WinRust 0.11.1 | against Windows | against the original |
 |---|---:|---:|---:|---:|---:|
-| Find a file by name, all of C: | 378 s | 23.6 ms | **0.35 ms** | about 1,000,000× | 67× |
-| Open a folder window | 365 ms | 210 ms | **22 ms** | 16× | 9× |
-| Pack 5,000 files into a ZIP | 38.7 s | 1.74 s | **0.34 s** | 113× | 5× |
-| Unpack them again | 40.0 s | 4.19 s | **1.46 s** | 27× | 2.9× |
-| Copy 5,000 small files | 45.6 s | 4.84 s | **1.72 s** | 27× | 2.8× |
-| Delete 5,000 files | 2.1 s | 3.2 s | **0.70 s** | 3× | 4.6× |
-| Copy one 1 GB file | 0.34 s | 0.24 s | **0.25 s** | 1.4× | equal |
-| Memory of the shell | 144 MB | not measured | **52 MB** | 2.8× less | |
+| Find a file by name, all of C: | 378 s | 23.6 ms | **0.44 ms** | about 860,000× | 54× |
+| Open a folder window | 364 ms | 231 ms | **35 ms** | 10× | 6.6× |
+| Pack 5,000 files into a ZIP | 38.7 s | 1.61 s | **0.35 s** | 110× | 4.6× |
+| Unpack them again | 40.0 s | 4.11 s | **1.72 s** | 23× | 2.4× |
+| Copy 5,000 small files | 45.6 s | 4.84 s | **1.75 s** | 26× | 2.8× |
+| Delete 5,000 files | 2.1 s | 2.9 s | **0.80 s** | 2.7× | 3.6× |
+| Copy one 1 GB file (0.10.1) | 0.34 s | 0.24 s | **0.25 s** | 1.4× | equal |
+| Memory of the shell | 144 MB | not measured | **43 MB** | 3.3× less | |
 
 The figures [WinRust itself publishes](https://github.com/HuhDept/WinRust#benchmark) come from another machine: search 45 ms, folder window 60 ms, ZIP 0.75 s,
 four shell processes 46 MB. Here the same four processes take 28 MB, 8 MB of it for the folder window that waits for the next click.
@@ -74,16 +74,19 @@ four shell processes 46 MB. Here the same four processes take 28 MB, 8 MB of it 
 <details>
 <summary><b>How it was measured, and what to keep in mind</b></summary>
 
-- **Search:** the running service was asked for `notepad` through its pipe, median of 101 questions, 4.8 million files. Windows' side is `dir /s /b C:\*notepad*`, one run.
+- **Search:** the running service was asked for `notepad` through its pipe, median of three rounds of 101 questions, 4.8 million files. Windows' side is `dir /s /b C:\*notepad*`, one run.
   This compares a finished index with reading the disk, so the factor says more about having an index than about speed. The index takes 137 MB of memory. A question with
   2.5 million hits ("a") takes 8.5 ms.
-- **Folder window:** from starting the program to a visible window, median of 11 on a desktop of its own. It is this fast because the next window is already waiting.
-  The first one after signing in, and one opened within about two seconds of another, takes some 120 ms.
-- **ZIP:** `Compress-Archive` and `Expand-Archive` against the file manager's own code, 5,000 files, 171 MB, medians of 3 to 10. The files had been opened before. On files that Defender
-  sees for the first time, packing takes about 2 s. Some 0.28 s of the 0.34 s are Windows opening 5,000 files.
+- **Folder window:** from starting the program to a visible window, median of 14 on a desktop of its own, in the glass style, in turn with Explorer and the original. It is this fast
+  because the next window is already waiting. The first one after signing in, and one opened within about two seconds of another, takes some 150 ms.
+- **ZIP:** `Compress-Archive` and `Expand-Archive` against the file manager's own code, 5,000 files, 171 MB, medians of 3 to 25. The files had been opened before. On files that Defender
+  sees for the first time, packing takes about 2 s. Some 0.28 s of the 0.35 s are Windows opening 5,000 files.
 - **Copying:** Explorer's engine (`IFileOperation`) against the file manager's, medians of 4 to 8. The original ran with normal instead of its lowest disk priority, which helps it.
 - **Deleting:** for good, not into the recycle bin; Windows' side is `Remove-Item -Recurse`.
 - **Memory:** private memory at rest. `explorer.exe` just started against Smooth and WinRust's bar, desktop, tray and waiting window, without the index. It grows with use on both sides.
+- **Against 0.10.1:** the shell needs 9 MB less, the other figures were better then (search 0.35 ms, folder window 22 ms, unpacking 1.46 s, deleting 0.70 s).
+  The PC was idle that time; now a remote session and other programs kept it up to 27% busy. Measured side by side under this load, both versions open a
+  folder window equally fast. The rest was not compared side by side.
 
 One PC and one day: orders of magnitude, not laboratory numbers.
 </details>
