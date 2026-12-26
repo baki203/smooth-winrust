@@ -134,7 +134,7 @@ pub(crate) fn load(h: HWND, dir: PathBuf) {
         apply_folder_view(view_before.0, view_before.1);
         return
     };
-    if moved && !desk() { folders::visited(&dir); }
+    if moved && !desk() && !standby::waiting() { folders::visited(&dir); }
     load_rows(h, dir, seen, rows);
 }
 

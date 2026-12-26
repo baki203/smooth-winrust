@@ -187,8 +187,8 @@ mod tests {
         fs::write(d.join("f.txt"), "hello").unwrap();
         let z = d.join("a.zip");
         let mut w = zipx::Writer::new(fs::File::create(&z).unwrap());
-        w.add_prepared(zipx::prepare("inner/f.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
-        w.add_prepared(zipx::prepare("top.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
+        w.add_prepared(zipx::Packer::new().prepare("inner/f.txt".into(), &d.join("f.txt"), 1 << 20).unwrap().unwrap()).unwrap();
+        w.add_prepared(zipx::Packer::new().prepare("top.txt".into(), &d.join("f.txt"), 1 << 20).unwrap().unwrap()).unwrap();
         w.finish().unwrap();
         let names = |dir: &PathBuf| rows_of(dir).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
         assert_eq!(names(&z), ["inner/", "top.txt"]); // folders first

@@ -1,6 +1,7 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::Instant;
@@ -154,6 +155,9 @@ impl Drop for Transport {
 
 const TICKS: f64 = 1e7;
 
+/// How large a cover is kept, in pixels: as it is shown at most.
+pub static COVER: AtomicU32 = AtomicU32::new(208);
+
 fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     let s = r.OpenReadAsync().ok()?.join().ok()?;
     let n = s.Size().ok()?;
@@ -164,7 +168,7 @@ fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     rd.LoadAsync(n as u32).ok()?.join().ok()?;
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b).ok()?;
-    image::decode(&b, 400).ok()
+    image::decode(&b, COVER.load(Relaxed)).ok()
 }
 
 struct Watch {

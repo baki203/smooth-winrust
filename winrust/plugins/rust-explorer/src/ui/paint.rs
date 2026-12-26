@@ -68,22 +68,38 @@ pub(crate) unsafe fn glow(dc: HDC, key: i32, r: RECT, base: u32, to: u32, rad: i
     if t > 0.01 || p > 0.0 { fill(dc, r, mix(mix(base, to, t), pal().accent, 0.45 * p), rad); }
 }
 
-pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
+/// WM_PAINT of a window whose whole picture `draw` makes.
+pub(crate) unsafe fn paint(h: HWND, draw: unsafe fn(HWND, HDC)) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let wdc = BeginPaint(hwnd, &mut ps);
+    let dc = BeginPaint(h, &mut ps);
+    draw(h, dc);
+    EndPaint(h, &ps);
+}
+
+/// Draws every part of the window `h` into `dc`, also while it is hidden: nothing is shown, but what the first picture
+/// loads (fonts, themes, icons, the kept backgrounds) is there afterwards.
+pub(crate) unsafe fn paint_into(h: HWND, dc: HDC) {
+    let (list, tab) = ST.with_borrow(|st| (st.list, st.tab));
+    draw_status(h, dc);
+    draw_chrome(tab, dc);
+    draw_nav(NAVWND.get() as HWND, dc);
+    for part in [list, SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND] { SendMessageW(part, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize); }
+}
+
+pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     // everything painting needs from the window state, copied out so nothing is borrowed while drawing
     let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(|t| label(&t.dir)).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone())));
-    let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { EndPaint(hwnd, &ps); return };
+    let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { return };
     thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
     let dc = FRAME.with(|f| f.get(wdc, cr.right, cr.bottom));
-    if dc.is_null() { EndPaint(hwnd, &ps); return; }
+    if dc.is_null() { return; }
     BUSY.set(false);
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    backdrop(dc, cr, Part::Chrome);
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
     let hot = HOT.get();
@@ -234,5 +250,4 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     FRAME.with(|f| f.show(wdc, &cr));
     SelectObject(dc, of);
     if BUSY.get() { winrust_common::frames::next(hwnd, 4); } else { KillTimer(hwnd, 4); }
-    EndPaint(hwnd, &ps);
 }

@@ -112,35 +112,63 @@ fn needed(terms: &[String]) -> Vec<String> {
 /// gives disjoint pages even when the parallel scan returns the same candidates in a different order.
 pub(crate) fn query_page(idx: &Index, drive: char, terms: &[String], rules: &[Exclude], offset: usize) -> (Vec<String>, usize) {
     let terms = &needed(terms)[..];
-    // Launchable entries are candidates first so a name-length cut cannot drop them behind data files or folders.
-    let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
-        if !terms.iter().all(|t| term_matches(n, t)) || (!rules.is_empty() && excluded(idx, drive, rec, rules)) {
-            return None;
-        }
+    let hides = |rec: u32| !rules.is_empty() && excluded(idx, drive, rec, rules);
+    // A name is judged once, however many files have it. Launchable entries come first so a name-length cut cannot drop
+    // them behind data files or folders.
+    let judge = |id: u32, n: &str| {
+        if !terms.iter().all(|t| term_matches(n, t)) { return None; }
+        let files = idx.files(id);
+        let count = if rules.is_empty() { files.len() } else { files.iter().filter(|r| !hides(**r)).count() };
         let (launch, rank, stem) = hit_key(n, &terms[0]);
-        Some((launch, rank, stem, rec))
-    });
-    let total = hits.len();
-    if offset >= total { return (Vec::new(), total); }
-    // Preserve the original first 1,000 candidates and their ordering. Deep pages need only
-    // one more partition, never the full paths of all earlier matches.
+        (count > 0).then_some((launch, rank, stem as u32, id, count as u32))
+    };
     const CAND: usize = 10 * SHOW;
     let start = offset / CAND * CAND;
-    if start != 0 { hits.select_nth_unstable(start); }
-    let block = &mut hits[start..];
-    if block.len() > CAND { block.select_nth_unstable(CAND - 1); }
+    // every name has a file at least, so this many names hold all the candidates
+    let enough = start.saturating_add(CAND);
+    let first = |mut hits: Vec<(u8, u8, u32, u32, u32)>| {
+        let total: usize = hits.iter().map(|h| h.4 as usize).sum();
+        if hits.len() > enough {
+            hits.select_nth_unstable(enough);
+            hits.truncate(enough);
+        }
+        (total, hits)
+    };
+    let found = match needle(terms) {
+        Some(t) => idx.each_with(t, judge, first),
+        None => idx.each_name(judge, first),
+    };
+    let total = found.iter().map(|f| f.0).sum();
+    // Preserve the original first 1,000 candidates and their ordering. Deep pages need only
+    // one more partition, never the full paths of all earlier matches.
+    if offset >= total { return (Vec::new(), total); }
+    let mut hits = first(found.into_iter().flat_map(|f| f.1).collect()).1;
+    hits.sort_unstable();
+    let mut skip = start;
+    let mut block: Vec<(u8, u32)> = Vec::with_capacity(CAND);
+    for &(_, rank, _, id, count) in &hits {
+        if skip >= count as usize { skip -= count as usize; continue; }
+        block.extend(idx.files(id).iter().filter(|r| !hides(**r)).skip(std::mem::take(&mut skip)).take(CAND - block.len()).map(|r| (rank, *r)));
+        if block.len() == CAND { break; }
+    }
     // Ties: OS component stores (WinSxS, WindowsApps) last, then shorter paths first.
-    let mut paths: Vec<(u8, u8, u8, usize, String)> = block.iter().take(CAND).copied()
-        .map(|(_, rank, _, f)| {
+    const PART: usize = 64;
+    let mut paths: Vec<(u8, u8, u8, usize, String)> = pool::map(block.len().div_ceil(PART), |i| {
+        block[i * PART..].iter().take(PART).map(|&(rank, f)| {
             let p = full_path(idx, drive, f);
             let l = p.to_lowercase();
             let tier = path_tier(&l);
             let junk = JUNK.iter().any(|j| l.contains(j)) as u8;
             (tier, rank, junk, p.len(), p)
-        })
-        .collect();
+        }).collect::<Vec<_>>()
+    }).into_iter().flatten().collect();
     paths.sort_unstable();
     (paths.into_iter().skip(offset - start).take(SHOW).map(|t| t.4).collect(), total)
+}
+
+/// The longest piece of plain ASCII in the terms: every match has it in its name, whatever the case.
+fn needle(terms: &[String]) -> Option<&str> {
+    terms.iter().flat_map(|t| t.trim_start_matches('*').split(|c: char| !c.is_ascii())).filter(|r| !r.is_empty()).max_by_key(|r| r.len())
 }
 
 pub(crate) const JUNK: [&str; 2] = ["\\winsxs\\", "\\windowsapps\\"];
@@ -174,15 +202,13 @@ pub(crate) fn list_files(idx: &Index, drive: char, request: &str, rules: &[Exclu
     let (folder, exts) = request.split_once(LIST).unwrap_or((request, ""));
     let folder = format!("{}\\", folder.replace('/', "\\").trim_end_matches('\\').to_lowercase());
     let exts: Vec<&str> = exts.split(',').collect();
-    let paths = idx.par_filter_map(|rec, n| {
+    let paths = idx.each_name(|id, n| {
         let (_, ext) = n.rsplit_once('.')?;
-        if !exts.iter().any(|e| ext.eq_ignore_ascii_case(e)) || excluded(idx, drive, rec, rules) {
-            return None;
-        }
-        let p = full_path(idx, drive, rec);
-        p.to_lowercase().starts_with(&folder).then_some(p)
-    });
-    format!("{LIST}ok\n{}", paths.join("\n"))
+        if !exts.iter().any(|e| ext.eq_ignore_ascii_case(e)) { return None; }
+        let files = idx.files(id).iter().filter(|r| !excluded(idx, drive, **r, rules)).map(|r| full_path(idx, drive, *r));
+        Some(files.filter(|p| p.to_lowercase().starts_with(&folder)).collect::<Vec<_>>())
+    }, |v| v.concat());
+    format!("{LIST}ok\n{}", paths.concat().join("\n"))
 }
 
 #[cfg(test)]

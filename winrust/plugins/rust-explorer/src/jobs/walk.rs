@@ -103,22 +103,30 @@ pub(super) fn walk_in(src: &Path, rel: PathBuf, out: &mut Vec<Entry>, stop: Opti
     if stop.is_some_and(|s| s.load(Relaxed)) {
         return Ok(());
     }
-    let md = fs::symlink_metadata(src)?;
-    if links && is_folder_link(src) {
-        out.push((src.to_path_buf(), rel, None));
+    walk_from(src.to_path_buf(), rel, fs::symlink_metadata(src)?, out, stop, links)
+}
+
+/// The listing of a folder already says what each thing in it is: only a link has to be opened. Opening every file once just
+/// for its size took as long as reading it.
+fn walk_from(src: PathBuf, rel: PathBuf, md: std::fs::Metadata, out: &mut Vec<Entry>, stop: Option<&AtomicBool>, links: bool) -> std::io::Result<()> {
+    if links && std::os::windows::fs::FileTypeExt::is_symlink_dir(&md.file_type()) {
+        out.push((src, rel, None));
     } else if md.is_dir() {
-        out.push((src.to_path_buf(), rel.clone(), None));
-        for e in fs::read_dir(src)? {
+        out.push((src.clone(), rel.clone(), None));
+        for e in fs::read_dir(&src)? {
             let e = e?;
             if stop.is_some_and(|s| s.load(Relaxed)) {
                 break;
             }
-            walk_in(&src.join(e.file_name()), rel.join(e.file_name()), out, stop, links)?;
+            walk_from(src.join(e.file_name()), rel.join(e.file_name()), e.metadata()?, out, stop, links)?;
         }
-    } else if md.file_type().is_symlink() && fs::metadata(src).is_ok_and(|m| m.is_dir()) {
-        // a directory link: skipped on purpose
+    } else if md.file_type().is_symlink() {
+        match fs::metadata(&src) {
+            Ok(m) if m.is_dir() => {} // a directory link: skipped on purpose
+            m => out.push((src, rel, Some(m.map_or(md.len(), |m| m.len())))),
+        }
     } else {
-        out.push((src.to_path_buf(), rel, Some(fs::metadata(src).map_or(md.len(), |m| m.len()))));
+        out.push((src, rel, Some(md.len())));
     }
     Ok(())
 }

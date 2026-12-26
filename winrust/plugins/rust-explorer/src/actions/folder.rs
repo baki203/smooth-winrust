@@ -33,7 +33,7 @@ pub(crate) unsafe fn switch_folder_program(h: HWND) {
 
 /// A folder of the desktop: in the chosen program, or in a window of ours without one and when it is gone or does not start.
 pub(super) fn open_desk_folder(h: HWND, dir: PathBuf) {
-    let ours = |dir: &Path| { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(dir).spawn(); };
+    let ours = |dir: &Path| if !waiting_window_takes(dir, None) { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(dir).spawn(); };
     let Some(exe) = folder_program() else { return ours(&dir) };
     let hw = h as usize; // HWND is not Send
     // on a worker like `shell_open`: the program may be on a slow disk, or ask for admin rights

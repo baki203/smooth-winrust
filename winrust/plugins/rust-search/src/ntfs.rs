@@ -224,7 +224,7 @@ pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::R
             return Ok(());
         }
         // Reserve exactly one snapshot, transiently. A failed allocation leaves `saved` as it was.
-        bytes.try_reserve_exact(48 + 12 * g.idx.ents.len() + g.idx.arena.len()).map_err(io::Error::other)?;
+        bytes.try_reserve_exact(g.idx.snapshot_len()).map_err(io::Error::other)?;
         g.idx.write_to(&mut bytes, g.jid, g.usn)?;
         g.saved = Some(g.usn);
     }

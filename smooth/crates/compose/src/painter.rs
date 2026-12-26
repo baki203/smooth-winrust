@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Storage::Compression::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 const ICONS: &str = "Segoe Fluent Icons";
@@ -157,20 +158,119 @@ impl Shared {
     }
 }
 
-/// An image in main memory; uploaded once per device.
+/// The device it was made for, its size there, and the picture itself.
+type OnDevice = (u64, (u32, u32), ID2D1Bitmap1);
+/// An image in main memory; uploaded once per device and size.
 pub struct Bitmap {
     pub w: u32,
     pub h: u32,
     /// Premultiplied BGRA.
-    pub bgra: Vec<u8>,
-    gpu: RefCell<Option<(u64, ID2D1Bitmap1)>>,
+    pixels: RefCell<Pixels>,
+    gpu: RefCell<Option<OnDevice>>,
+}
+enum Pixels {
+    Plain(Vec<u8>),
+    /// A fifth of the size, for icons.
+    Packed(Vec<u8>),
 }
 
 impl Bitmap {
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
-        Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
+        Rc::new(Bitmap { w, h, pixels: RefCell::new(Pixels::Plain(bgra)), gpu: RefCell::new(None) })
     }
+    /// Take up as little room as possible until the next painting: no copy on the device, and the pixels packed.
+    pub fn unload(&self) {
+        self.gpu.take();
+        let small = match &*self.pixels.borrow() {
+            Pixels::Plain(b) => pack(b),
+            Pixels::Packed(_) => None,
+        };
+        if let Some(b) = small {
+            self.pixels.replace(Pixels::Packed(b));
+        }
+    }
+    fn read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        match &*self.pixels.borrow() {
+            Pixels::Plain(b) => Some(f(b)),
+            Pixels::Packed(b) => unpack(b, (self.w * self.h * 4) as usize).map(|b| f(&b)),
+        }
+    }
+}
+
+const PACKING: COMPRESS_ALGORITHM = COMPRESS_ALGORITHM_XPRESS_HUFF;
+/// Takes 50 µs for an icon, and 20 to undo. `None` if nothing is gained.
+fn pack(b: &[u8]) -> Option<Vec<u8>> {
+    let (mut out, mut n, mut c) = (vec![0; b.len()], 0, COMPRESSOR_HANDLE::default());
+    let done = unsafe {
+        CreateCompressor(PACKING, None, &mut c).ok()?;
+        let done = Compress(c, Some(b.as_ptr() as _), b.len(), Some(out.as_mut_ptr() as _), out.len(), &mut n);
+        let _ = CloseCompressor(c);
+        done
+    };
+    out.truncate(n);
+    out.shrink_to_fit();
+    done.is_ok().then_some(out)
+}
+fn unpack(b: &[u8], len: usize) -> Option<Vec<u8>> {
+    let (mut out, mut n, mut d) = (vec![0; len], 0, DECOMPRESSOR_HANDLE::default());
+    let done = unsafe {
+        CreateDecompressor(PACKING, None, &mut d).ok()?;
+        let done = Decompress(d, Some(b.as_ptr() as _), b.len(), Some(out.as_mut_ptr() as _), len, Some(&mut n));
+        let _ = CloseDecompressor(d);
+        done
+    };
+    (done.is_ok() && n == len).then_some(out)
+}
+
+/// A picture at another size. Direct2D can do this too, but whatever does it well there needs programs for the graphics
+/// device that take 3 MB, and stay for as long as the device.
+fn resized(bgra: &[u8], (w, h): (u32, u32), (tw, th): (u32, u32)) -> Vec<u8> {
+    // For each new pixel: where the old ones that make it up begin, and how much each of them counts.
+    fn parts(from: u32, to: u32) -> Vec<(usize, Vec<f32>)> {
+        let k = from as f32 / to as f32;
+        let wide = k.max(1.0);
+        let cubic = |x: f32| match x.abs() {
+            x if x < 1.0 => (1.5 * x - 2.5) * x * x + 1.0,
+            x if x < 2.0 => ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0,
+            _ => 0.0,
+        };
+        let part = |i: u32| {
+            let middle = (i as f32 + 0.5) * k;
+            let (a, b) = ((middle - 2.0 * wide).floor().max(0.0) as u32, ((middle + 2.0 * wide).ceil() as u32).min(from));
+            let v: Vec<f32> = (a..b).map(|j| cubic((j as f32 + 0.5 - middle) / wide)).collect();
+            let all: f32 = v.iter().sum();
+            (a as usize, v.into_iter().map(|v| v / all).collect())
+        };
+        (0..to).map(part).collect()
+    }
+    fn add(sum: &mut [f32; 4], p: &[f32; 4], k: f32) {
+        for c in 0..4 {
+            sum[c] += p[c] * k;
+        }
+    }
+    let old: Vec<[f32; 4]> = bgra.as_chunks::<4>().0.iter().map(|p| p.map(f32::from)).collect();
+    let (across, tw) = (parts(w, tw), tw as usize);
+    let mut lines = vec![[0.0; 4]; tw * h as usize];
+    for (line, new) in old.chunks_exact(w as usize).zip(lines.chunks_exact_mut(tw)) {
+        for ((a, k), sum) in across.iter().zip(new) {
+            line[*a..].iter().zip(k).for_each(|(p, k)| add(sum, p, *k));
+        }
+    }
+    let mut out = Vec::with_capacity(tw * th as usize * 4);
+    let mut sums = vec![[0.0; 4]; tw];
+    for (a, k) in parts(h, th) {
+        sums.fill([0.0; 4]);
+        for (line, k) in lines.chunks_exact(tw).skip(a).zip(&k) {
+            sums.iter_mut().zip(line).for_each(|(sum, p)| add(sum, p, *k));
+        }
+        for p in &sums {
+            // The edges swing a little too far, and no colour may be stronger than its cover.
+            let cover = p[3].clamp(0.0, 255.0);
+            out.extend(p.map(|v| (v.clamp(0.0, cover) + 0.5) as u8));
+        }
+    }
+    out
 }
 
 pub struct Painter<'a> {
@@ -366,18 +466,22 @@ impl<'a> Painter<'a> {
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
-    fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
+    /// The picture on the device, with as many pixels as it is going to cover.
+    fn upload(&self, b: &Bitmap, (w, h): (f32, f32)) -> Option<ID2D1Bitmap1> {
         let gen = self.gfx.generation();
-        if let Some((g, x)) = b.gpu.borrow().as_ref() {
-            if *g == gen {
+        let px = |v: f32| (v * self.scale).round().max(1.0) as u32;
+        // A little of something large is better stretched than made anew.
+        let to = Some((px(w), px(h))).filter(|t| t.0.max(t.1) <= 2048).unwrap_or((b.w, b.h));
+        if let Some((g, size, x)) = b.gpu.borrow().as_ref() {
+            if (*g, *size) == (gen, to) {
                 return Some(x.clone());
             }
         }
-        let made = unsafe {
+        let make = |bgra: &[u8]| unsafe {
             self.dc.CreateBitmap(
-                D2D_SIZE_U { width: b.w, height: b.h },
-                Some(b.bgra.as_ptr() as _),
-                b.w * 4,
+                D2D_SIZE_U { width: to.0, height: to.1 },
+                Some(bgra.as_ptr() as _),
+                to.0 * 4,
                 &D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                     dpiX: 96.0,
@@ -385,22 +489,28 @@ impl<'a> Painter<'a> {
                     ..Default::default()
                 },
             )
-        }
-        .ok()?;
-        *b.gpu.borrow_mut() = Some((gen, made.clone()));
+        };
+        let made = b.read(|old| if to == (b.w, b.h) { make(old) } else { make(&resized(old, (b.w, b.h), to)) })?.ok()?;
+        *b.gpu.borrow_mut() = Some((gen, to, made.clone()));
         Some(made)
+    }
+    /// The same place on whole pixels, where a picture of the right size stays as sharp as it is.
+    fn whole(&self, x: f32, y: f32) -> (f32, f32) {
+        let on = |v: f32, base: f32| ((base + v * self.scale).round() - base) / self.scale;
+        (on(x, self.base.M31), on(y, self.base.M32))
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
         if !self.sees(a) {
             return;
         }
-        let Some(img) = self.upload(b) else { return };
         let k = (a.w / b.w as f32).max(a.h / b.h as f32);
         let (w, h) = (b.w as f32 * k, b.h as f32 * k);
-        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let Some(img) = self.upload(b, (w, h)) else { return };
+        let ((x, y), n) = (self.whole(a.cx() - w / 2.0, a.cy() - h / 2.0), unsafe { img.GetPixelSize() });
+        let m = Matrix3x2 { M11: w / n.width as f32, M12: 0.0, M21: 0.0, M22: h / n.height as f32, M31: x, M32: y };
         unsafe {
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
             let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };
             if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&bp)) {
                 self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &br);
@@ -412,10 +522,11 @@ impl<'a> Painter<'a> {
         if !self.sees(a) {
             return;
         }
-        let Some(img) = self.upload(b) else { return };
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
-        let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
-        unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+        let to = a.center(b.w as f32 * k, b.h as f32 * k);
+        let Some(img) = self.upload(b, (to.w, to.h)) else { return };
+        let (x, y) = self.whole(to.x, to.y);
+        unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(x, y, to.w, to.h))), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, None) }
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
@@ -442,9 +553,10 @@ impl<'a> Painter<'a> {
     }
     /// Black pixels of a rounded, blurred box: the shadow texture.
     pub(crate) fn raw(&self, w: u32, h: u32, bgra: &[u8]) {
-        let b = Bitmap { w, h, bgra: bgra.to_vec(), gpu: RefCell::new(None) };
-        if let Some(img) = self.upload(&b) {
-            unsafe { self.dc.DrawBitmap(&img, Some(&r(rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale))), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
+        let b = Bitmap::new(w, h, bgra.to_vec());
+        let to = rect(0.0, 0.0, w as f32 / self.scale, h as f32 / self.scale);
+        if let Some(img) = self.upload(&b, (to.w, to.h)) {
+            unsafe { self.dc.DrawBitmap(&img, Some(&r(to)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None) }
         }
     }
 }
@@ -454,5 +566,37 @@ impl Drop for Painter<'_> {
         while !self.clips.is_empty() {
             self.unclip();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_picture_is_the_same_after_a_rest() {
+        let round = |i: u32| if (i % 64).abs_diff(32).pow(2) + (i / 64).abs_diff(32).pow(2) < 900 { [i as u8, 90, 200, 255] } else { [0; 4] };
+        let noise = |i: u32| (i.wrapping_mul(2_654_435_761) ^ (i << 7)).wrapping_mul(0x9E37_79B9).to_be_bytes();
+        for (bgra, smaller) in [((0..64 * 64).flat_map(round).collect::<Vec<u8>>(), true), ((0..64 * 64).flat_map(noise).collect(), false)] {
+            let b = Bitmap::new(64, 64, bgra.clone());
+            b.unload();
+            assert_eq!(matches!(&*b.pixels.borrow(), Pixels::Packed(p) if p.len() < bgra.len() / 2), smaller);
+            b.unload();
+            assert_eq!(b.read(<[u8]>::to_vec), Some(bgra));
+        }
+    }
+    #[test]
+    fn pictures_change_their_size_and_nothing_else() {
+        let plain = [40, 80, 120, 200].repeat(64 * 64);
+        for to in [(26, 26), (52, 40), (64, 64), (100, 7), (1, 1)] {
+            assert_eq!(resized(&plain, (64, 64), to), [40, 80, 120, 200].repeat((to.0 * to.1) as usize), "{to:?}");
+        }
+        // Half of it is empty: the edge stays where it was, and no colour goes beyond its cover.
+        let half: Vec<u8> = (0..32 * 32).flat_map(|i| if i % 32 < 16 { [255; 4] } else { [0; 4] }).collect();
+        let small = resized(&half, (32, 32), (12, 12));
+        let line: Vec<u8> = small.as_chunks::<4>().0[..12].iter().map(|p| p[3]).collect();
+        assert_eq!((&line[..5], &line[7..]), (&[255; 5][..], &[0; 5][..]), "{line:?}");
+        assert!(small.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+        // The same size and the way there and back.
+        assert_eq!(resized(&half, (32, 32), (32, 32)), half);
     }
 }

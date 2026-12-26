@@ -28,6 +28,15 @@ fn listed(st: &State) -> &[smooth_platform::apps::App] {
         &[]
     }
 }
+/// The picture of an app: its own, or one the user has chosen.
+fn picture<'a>(st: &'a State, id: &'a str) -> &'a str {
+    st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str())
+}
+/// The pictures there are to see before anybody scrolls.
+pub fn first(st: &State) -> Vec<String> {
+    let pins = pinned(st);
+    pins.iter().chain(listed(st).iter().take(6 * COLS).map(|a| &a.id)).map(|id| picture(st, id).to_string()).collect()
+}
 fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
@@ -94,8 +103,7 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
     ui.spot(q, &name, 16.0, Act::Launch(id.into())).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
-    let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
-    ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
+    ui.picture(&IconRef::App(picture(ui.st, id).into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
 }
 

@@ -1,16 +1,18 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
+use crate::helper::{Answer, Helper};
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
-use smooth_core::removal::Remove;
+use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{is_shot, Picture, StashKind};
+use smooth_core::tasks::Shortcut;
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
-use smooth_platform::util::{data_dir, hwnd, thread, to_local};
+use smooth_platform::util::{data_dir, hwnd, thread, to_local, Worker};
 use smooth_platform::Post;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -46,7 +48,7 @@ pub enum Msg {
     /// Installed apps changed on this computer.
     AppsChanged,
     /// What is pinned to the Windows taskbar.
-    Pins(Vec<smooth_core::tasks::Shortcut>),
+    Pins(Vec<Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
@@ -76,11 +78,12 @@ pub struct Link {
     tx: Sender<Msg>,
     host: isize,
     woken: Arc<AtomicBool>,
+    helper: Helper,
 }
 impl Link {
     pub fn new(host: isize) -> (Link, Receiver<Msg>) {
         let (tx, rx) = channel();
-        (Link { tx, host, woken: Default::default() }, rx)
+        (Link { tx, host, woken: Default::default(), helper: Helper::new(work) }, rx)
     }
     pub fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
@@ -101,24 +104,74 @@ impl Link {
     }
 }
 
-/// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
-pub struct Loader(Sender<String>);
-impl Loader {
-    pub fn new(link: &Link) -> Loader {
-        let (tx, rx) = channel::<String>();
-        let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..4 {
-            let (rx, link) = (rx.clone(), link.clone());
-            thread("pictures", move || loop {
-                let Ok(key) = rx.lock().unwrap().recv() else { return };
-                let p = crate::icons::load(&key);
-                link.send(Msg::Icon(key, p));
-            });
+/// What the helper does when it is asked, by the first word.
+pub fn work(q: &[String]) -> Answer {
+    let arg = |i: usize| q.get(i).map_or("", |s| s.as_str());
+    let number = |i: usize| arg(i).parse::<i32>().unwrap_or(0);
+    let words = |words| Answer { words, pictures: vec![] };
+    match arg(0) {
+        "picture" => {
+            crate::icons::SIZE.store(number(2), SeqCst);
+            Answer { words: vec![], pictures: vec![crate::icons::load(arg(1))] }
         }
-        Loader(tx)
+        "pins" => words(os::apps::taskbar_pins().into_iter().flat_map(|p| [p.id, p.program, p.file]).collect()),
+        "apps" => words(all_apps().into_iter().flat_map(app_words).collect()),
+        "recent" => words(os::apps::recent(6).into_iter().flat_map(<[String; 2]>::from).collect()),
+        "name" => words(vec![os::apps::sender_name(arg(1))]),
+        "wallpaper" => {
+            let small = os::wallpaper::pixels(&os::wallpaper::current(number(1), number(2)), 320, 180);
+            let blurred = (3..q.len()).step_by(4).map(|i| {
+                let (x, y, w, h) = (number(i), number(i + 1), number(i + 2), number(i + 3));
+                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
+                p.blur(9);
+                p
+            });
+            Answer { words: vec![], pictures: std::iter::once(small).chain(blurred).map(Some).collect() }
+        }
+        _ => Answer::default(),
     }
-    pub fn load(&self, key: String) {
-        let _ = self.0.send(key);
+}
+/// Words that belong together, so many at a time.
+fn rows<const N: usize>(words: Vec<String>) -> impl Iterator<Item = [String; N]> {
+    let mut words = words.into_iter();
+    std::iter::from_fn(move || words.by_ref().take(N).collect::<Vec<_>>().try_into().ok())
+}
+fn app_words(a: os::apps::App) -> [String; 10] {
+    let only = |key| Entry { key, ..Default::default() };
+    let (kind, e) = match a.remove {
+        Remove::No => ("", Entry::default()),
+        Remove::Package(p) => ("package", only(p)),
+        Remove::Steam(n) => ("steam", only(n)),
+        Remove::Entry(e) => ("entry", e),
+        Remove::List => ("list", Entry::default()),
+    };
+    [a.id, a.name, a.target, a.place, kind.into(), e.key, e.name, e.place, e.icon, e.command]
+}
+fn app_of([id, name, target, place, kind, key, title, folder, icon, command]: [String; 10]) -> os::apps::App {
+    let remove = match kind.as_str() {
+        "package" => Remove::Package(key),
+        "steam" => Remove::Steam(key),
+        "entry" => Remove::Entry(Entry { key, name: title, place: folder, icon, command }),
+        "list" => Remove::List,
+        _ => Remove::No,
+    };
+    os::apps::App { id, name, target, place, remove }
+}
+
+/// The picture for a key, see `icons`.
+pub fn picture(link: &Link, key: String) {
+    let (question, link) = (vec!["picture".into(), key.clone(), crate::icons::SIZE.load(SeqCst).to_string()], link.clone());
+    link.clone().helper.ask(question, move |a| link.send(Msg::Icon(key, a.pictures.into_iter().next().flatten())));
+}
+/// What a program that sends notifications calls itself. Waits for the answer.
+pub fn sender_name(link: &Link) -> impl Fn(&str) -> String + Send + use<> {
+    let helper = link.helper.clone();
+    move |id| {
+        let (tx, rx) = channel();
+        helper.ask(vec!["name".into(), id.into()], move |a| {
+            let _ = tx.send(a.words.into_iter().next());
+        });
+        rx.recv().ok().flatten().unwrap_or_default()
     }
 }
 
@@ -131,33 +184,28 @@ pub struct Copied {
 
 /// Reads what was copied, when told that something was. Programs may take their time to hand it over,
 /// and a big picture takes a while to save.
-pub fn clips(link: &Link) -> Sender<()> {
-    let (tx, rx) = channel::<()>();
+pub fn clips(link: &Link) -> Worker<()> {
     let link = link.clone();
-    thread("clipboard", move || {
-        let mut sequence = 0;
-        while rx.recv().is_ok() {
-            // Of several in a row only the last is still there.
-            while rx.try_recv().is_ok() {}
-            // What we copied ourselves is already where it belongs.
-            if os::clipboard::owner() == link.host {
-                continue;
-            }
-            // Asked first: the program may be gone once its picture has been read.
-            let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { kind, picture: None, small: None });
-            let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
-                os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
-                os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
-                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
-            });
-            if let Some(c) = c {
-                link.send(Msg::Copied(c));
-            }
+    let mut sequence = 0;
+    // Of several in a row only the last is still there.
+    Worker::new("clipboard", move |_| {
+        // What we copied ourselves is already where it belongs.
+        if os::clipboard::owner() == link.host {
+            return;
         }
-    });
-    tx
+        // Asked first: the program may be gone once its picture has been read.
+        let from = os::clipboard::owner_program().unwrap_or_default();
+        let plain = |kind| Some(Copied { kind, picture: None, small: None });
+        let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
+            os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
+            os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
+            os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
+            os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+        });
+        if let Some(c) = c {
+            link.send(Msg::Copied(c));
+        }
+    })
 }
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;
@@ -212,24 +260,28 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
 
 static APPS: AtomicU64 = AtomicU64::new(0);
 pub fn apps(link: &Link) {
-    let link = link.clone();
     let turn = APPS.fetch_add(1, SeqCst) + 1;
-    thread("apps", move || {
-        // Quick to read, so the bar does not wait for the list of apps to have its pins.
-        link.send(Msg::Pins(os::apps::taskbar_pins()));
-        let mut v = os::apps::installed();
-        for g in os::apps::steam() {
-            // Steam puts shortcuts of its own into the Start menu.
-            if !v.iter().any(|a| a.name == g.name) {
-                v.push(g);
-            }
-        }
-        v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
+    // Quick to read, so the bar does not wait for the list of apps to have its pins.
+    let to = link.clone();
+    link.helper.ask(vec!["pins".into()], move |a| to.send(Msg::Pins(rows(a.words).map(|[id, program, file]| Shortcut { id, program, file }).collect())));
+    let to = link.clone();
+    link.helper.ask(vec!["apps".into()], move |a| {
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
-            link.send(Msg::Apps(v));
+            to.send(Msg::Apps(rows(a.words).map(app_of).collect()));
         }
     });
+}
+fn all_apps() -> Vec<os::apps::App> {
+    let mut v = os::apps::installed();
+    for g in os::apps::steam() {
+        // Steam puts shortcuts of its own into the Start menu.
+        if !v.iter().any(|a| a.name == g.name) {
+            v.push(g);
+        }
+    }
+    v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
+    v
 }
 /// Remove an app, and tell when it is gone. An uninstaller asks questions and starts others to do the
 /// work, so what counts is the list of Windows. After ten minutes nobody waits any more.
@@ -267,8 +319,8 @@ pub fn describe(link: &Link, exe: String) {
     });
 }
 pub fn recent(link: &Link) {
-    let link = link.clone();
-    thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+    let to = link.clone();
+    link.helper.ask(vec!["recent".into()], move |a| to.send(Msg::Recent(rows(a.words).map(|[name, path]| (name, path)).collect())));
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
@@ -455,19 +507,15 @@ fn codex() -> Option<Plan> {
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
 pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
-    let link = link.clone();
-    thread("wallpaper", move || {
-        let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
+    let numbers = [main.0, main.1].into_iter().chain(screens.iter().flat_map(|s| [s.1, s.2, s.3, s.4]));
+    let question = std::iter::once("wallpaper".to_string()).chain(numbers.map(|n| n.to_string())).collect();
+    let to = link.clone();
+    link.helper.ask(question, move |a| {
+        let mut p = a.pictures.into_iter().flatten();
+        let Some(small) = p.next() else { return };
         let accent = smooth_core::color::accent(&small.rgba());
-        let blurred = screens
-            .into_iter()
-            .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
-                (id, p)
-            })
-            .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        // The island for it is 74 units wide.
+        to.send(Msg::Wallpaper(small.shrink(160, 90), accent, screens.iter().map(|s| s.0).zip(p).collect()));
     });
 }
 
@@ -479,4 +527,18 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn apps_come_back_from_the_helper_as_they_went() {
+        let e = Entry { key: "2Mail".into(), name: "Mail 2".into(), place: r"C:\Mail".into(), icon: r"C:\Mail\m.exe,0".into(), command: "msi".into() };
+        let all = [Remove::No, Remove::Package("P_1".into()), Remove::Steam("440".into()), Remove::Entry(e), Remove::List];
+        let apps = all.map(|remove| os::apps::App { id: "i".into(), name: "ł".into(), target: r"C:\t.exe".into(), place: String::new(), remove });
+        let words: Vec<String> = apps.iter().cloned().flat_map(app_words).collect();
+        assert_eq!(rows(words.clone()).map(app_of).collect::<Vec<_>>(), apps);
+        assert_eq!(rows::<10>(words[..19].to_vec()).count(), 1, "half an app is none");
+    }
 }

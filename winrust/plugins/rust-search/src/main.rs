@@ -30,6 +30,9 @@ use windows_sys::Win32::{
 mod index;
 mod install;
 mod ntfs;
+mod pool;
+mod scan;
+mod sieve;
 mod search;
 mod watch;
 use index::*;

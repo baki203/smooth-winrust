@@ -25,7 +25,7 @@ pub(super) fn zip_name(rel: &Path) -> String {
 }
 
 pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
-    use crate::zipx::{self, Prepared, Writer};
+    use crate::zipx::{self, Packer, Prepared, Writer};
     let mut entries = vec![];
     let mut taken = std::collections::HashSet::new(); // lowercased: Windows unpacks names that differ in case onto one file
     for src in from {
@@ -50,15 +50,17 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
     let hdd = from.iter().any(|p| seek_penalty(p)) || seek_penalty(dest);
     let threads = if hdd { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
     let next = AtomicU64::new(0);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Prepared, String>>(threads * 2); // bounded: memory stays small
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Result<Prepared, &Entry>, String>>(threads * 2); // bounded: memory stays small
+    let mut big: Vec<&Entry> = entries.iter().filter(|e| e.2.is_some_and(|s| s > PAR_MAX)).collect();
     let written: Result<(), String> = std::thread::scope(|s| {
         for _ in 0..threads {
             let tx = tx.clone();
             let (small, next) = (&small, &next);
             s.spawn(move || {
-                while let Some(e) = small.get(next.fetch_add(1, Relaxed) as usize) {
+                let mut packer = Packer::new();
+                while let Some(&e) = small.get(next.fetch_add(1, Relaxed) as usize) {
                     if !p.wait() { break; }
-                    let r = zipx::prepare(zip_name(&e.1), &e.0).map_err(|x| format!("{}: {x}", e.0.display()));
+                    let r = packer.prepare(zip_name(&e.1), &e.0, PAR_MAX).map(|r| r.ok_or(e)).map_err(|x| format!("{}: {x}", e.0.display()));
                     if tx.send(r).is_err() {
                         break; // the writer gave up
                     }
@@ -70,7 +72,10 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
             if !p.wait() {
                 return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string());
             }
-            let f = r?;
+            let f = match r? {
+                Ok(f) => f,
+                Err(e) => { big.push(e); continue; } // has grown since it was listed
+            };
             let n = f.uncompressed_size();
             w.add_prepared(f).map_err(|e| e.to_string())?;
             p.bytes.fetch_add(n, Relaxed);
@@ -79,7 +84,7 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
         Ok(())
     });
     written?;
-    for (src, rel, _) in entries.iter().filter(|e| e.2.is_some_and(|s| s > PAR_MAX)) {
+    for (src, rel, _) in big {
         if !p.wait() { return Err(t!("Отменено", "Cancelled", ja: "キャンセルされました", pt: "Cancelado", zh: "已取消", es: "Cancelado", de: "Abgebrochen", fr: "Annulé", tr: "İptal edildi", tw: "已取消", uk: "Скасовано").to_string()); }
         p.set_current(rel);
         w.add_stream(zip_name(rel), src, |n| { p.bytes.fetch_add(n, Relaxed); p.wait() }).map_err(|e| err(&e, src))?;

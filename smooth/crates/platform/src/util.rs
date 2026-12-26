@@ -1,5 +1,6 @@
 //! Small helpers shared by the other modules.
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -263,6 +264,43 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Does things one after the other on a thread of its own, which is there only while there is something to do.
+pub struct Worker<T>(Arc<Queue<T>>);
+struct Queue<T> {
+    name: &'static str,
+    /// What there is to do, and whether somebody is at it.
+    todo: Mutex<(Vec<T>, bool)>,
+    work: Mutex<Box<dyn FnMut(Vec<T>) + Send>>,
+}
+impl<T: Send + 'static> Worker<T> {
+    /// `work` gets all that has come up since the last time, in order.
+    pub fn new(name: &'static str, work: impl FnMut(Vec<T>) + Send + 'static) -> Worker<T> {
+        Worker(Arc::new(Queue { name, todo: Mutex::new((vec![], false)), work: Mutex::new(Box::new(work)) }))
+    }
+    pub fn send(&self, t: T) {
+        let mut todo = self.0.todo.lock().unwrap();
+        todo.0.push(t);
+        if std::mem::replace(&mut todo.1, true) {
+            return;
+        }
+        let me = self.0.clone();
+        thread(me.name, move || {
+            let mut work = me.work.lock().unwrap();
+            loop {
+                let all = {
+                    let mut todo = me.todo.lock().unwrap();
+                    todo.1 = !todo.0.is_empty();
+                    std::mem::take(&mut todo.0)
+                };
+                if all.is_empty() {
+                    return;
+                }
+                work(all);
+            }
+        });
+    }
+}
+
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -365,6 +403,22 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_worker_does_everything_in_order_and_goes_home() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = super::Worker::new("test", move |all: Vec<u32>| all.into_iter().for_each(|n| tx.send(n).unwrap()));
+        for n in 0..500 {
+            w.send(n);
+            if n % 100 == 0 {
+                // It has gone home by now, and has to be called again.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!((0..500).all(|n| next() == n));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!w.0.todo.lock().unwrap().1, "nobody waits for work");
+    }
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

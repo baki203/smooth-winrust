@@ -1,7 +1,7 @@
 //! Battery, power modes and plans, screen brightness.
+use crate::util::Worker;
 use crate::Post;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Sender};
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
@@ -300,40 +300,36 @@ fn level(m: isize, own: Option<isize>, set: Option<f32>) -> Option<f32> {
     (own == Some(m)).then(|| panel(set)).flatten().or_else(|| hdr(m, set)).or_else(|| external(m, set))
 }
 
-pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
-    let (tx, rx) = channel::<Cmd>();
-    crate::util::thread("brightness", move || {
-        let mut screens: Vec<Screen> = vec![];
-        let own = |all: &[crate::util::Monitor]| own_panel(all, built_in_names().as_deref());
-        while let Ok(first) = rx.recv() {
-            // A dragged slider sends many values; only the last one for each screen matters.
-            let (mut look, mut set) = (false, vec![]);
-            for c in std::iter::once(first).chain(rx.try_iter()) {
-                match c {
-                    Cmd::Refresh => look = true,
-                    Cmd::Set(m, v) => {
-                        set.retain(|s: &(isize, f32)| s.0 != m);
-                        set.push((m, v.clamp(0.0, 1.0)));
-                    }
+pub fn brightness(post: Post<Vec<Screen>>) -> Worker<Cmd> {
+    let mut screens: Vec<Screen> = vec![];
+    let own = |all: &[crate::util::Monitor]| own_panel(all, built_in_names().as_deref());
+    Worker::new("brightness", move |all| {
+        // A dragged slider sends many values; only the last one for each screen matters.
+        let (mut look, mut set) = (false, vec![]);
+        for c in all {
+            match c {
+                Cmd::Refresh => look = true,
+                Cmd::Set(m, v) => {
+                    set.retain(|s: &(isize, f32)| s.0 != m);
+                    set.push((m, v.clamp(0.0, 1.0)));
                 }
-            }
-            let mine = if set.is_empty() { None } else { own(&crate::util::monitors()) };
-            for (m, v) in set {
-                if level(m, mine, Some(v)).is_some() {
-                    if let Some(s) = screens.iter_mut().find(|s| s.monitor == m) {
-                        s.level = v;
-                    }
-                }
-            }
-            if look {
-                let all = crate::util::monitors();
-                let mine = own(&all);
-                screens = all.iter().filter_map(|m| level(m.id, mine, None).map(|level| Screen { monitor: m.id, level })).collect();
-                post(screens.clone());
             }
         }
-    });
-    tx
+        let mine = if set.is_empty() { None } else { own(&crate::util::monitors()) };
+        for (m, v) in set {
+            if level(m, mine, Some(v)).is_some() {
+                if let Some(s) = screens.iter_mut().find(|s| s.monitor == m) {
+                    s.level = v;
+                }
+            }
+        }
+        if look {
+            let all = crate::util::monitors();
+            let mine = own(&all);
+            screens = all.iter().filter_map(|m| level(m.id, mine, None).map(|level| Screen { monitor: m.id, level })).collect();
+            post(screens.clone());
+        }
+    })
 }
 
 #[cfg(test)]

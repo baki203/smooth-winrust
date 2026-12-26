@@ -100,9 +100,10 @@ fn give_back(h: isize) {
 }
 
 fn hand_over(h: isize, dir: PathBuf, file: Option<PathBuf>) {
-    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).raw_arg(open_args(&dir, file.as_deref())).spawn());
+    let pick = file.as_deref().and_then(std::path::Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    let started = if crate::waiting_window_takes(&dir, pick.as_deref()) { Ok(()) } else { std::env::current_exe().and_then(|exe| std::process::Command::new(exe).raw_arg(open_args(&dir, file.as_deref())).spawn()).map(|_| ()) };
     match started {
-        Ok(_) => {
+        Ok(()) => {
             let mut pid = 0u32;
             unsafe {
                 GetWindowThreadProcessId(h as HWND, &mut pid);

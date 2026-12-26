@@ -12,6 +12,9 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 - Ends Explorer processes that stay behind without a window.
 - Gives the desktop's picture back after 20 seconds of rest, about 45 MB on three monitors.
 - Copies files with normal instead of background disk priority.
+- Searches its file index with a filter over pairs of letters and AVX2, and keeps each name only once: faster answers, less memory.
+- Packs and copies many small files with fewer calls to Windows for each file.
+- Keeps the next folder window ready, hidden and empty. `RX_STANDBY=0` in the environment switches that off.
 - Has the styles Lagoon and Sakura already, taken from WinRust's development version (commit `004cd38`).
 - Updates itself from this repository, with a signing key of its own. Bug reports go here, too.
 - Builds with the GNU toolchain, too. New commands: `windows-search replace` and `windows-search restore`.
@@ -24,6 +27,7 @@ Based on [Smooth](https://github.com/fursonek/smooth) 0.5.0, commit `42bcc18a8b6
 - Shows and starts WinRust's programs instead of the ones of Windows.
 - Reserves the space of the bar itself when Explorer is not running.
 - Passes notification-area messages on to WinRust when Explorer is not running.
+- Asks Windows about apps and pictures in a second process that ends when it is not needed, and keeps pictures packed while nothing is painted.
 - Can be installed over a running copy without Explorer.
 - Updates itself from this repository, while nobody is at the computer. A version that did not start is not tried again.
 

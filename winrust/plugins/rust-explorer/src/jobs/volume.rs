@@ -123,6 +123,14 @@ pub(super) fn io_threads(from: &[PathBuf], to: Option<&Path>) -> usize {
 }
 
 pub(super) const BIG: u64 = 256 << 20;
+/// A file up to this size costs its opening, closing and virus scan, not its bytes.
+pub(super) const SMALL: u64 = 1 << 20;
+
+/// Threads for small files: on an SSD they are ready three times as fast side by side, also within one disk. The disk is not
+/// what they wait for, so nothing else is held up. Spinning and unknown disks keep what `io_threads` says.
+pub(super) fn small_threads(from: &[PathBuf], to: &Path) -> usize {
+    if from.iter().map(|p| seek_probe(p)).chain([seek_probe(to)]).all(|p| p == Some(false)) { 8 } else { io_threads(from, Some(to)) }
+}
 
 /// Null-terminated wide path for the Win32 file calls. Close to MAX_PATH it gets the \\?\ prefix (\\?\UNC\ for a share), as std::fs
 /// does for its own calls; shorter paths stay as they are. The prefix turns off normalization, so the path is made absolute first.
@@ -164,9 +172,9 @@ pub(super) fn copy_file(src: &Path, dst: &Path, size: u64, unbuffered: bool, p: 
         let ok = unsafe { CopyFileExW(from.as_ptr(), to.as_ptr(), Some(cb), state as *mut _ as _, std::ptr::null_mut(), flags) } != 0;
         if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     };
-    let existed = fs::symlink_metadata(dst).is_ok(); // a file that was there before is never removed below
     let mut state: (&Progress, u64) = (p, 0);
     let raw = unbuffered && size >= BIG;
+    let existed = raw && fs::symlink_metadata(dst).is_ok(); // a file that was there before is never removed below
     let mut result = run(COPY_FILE_FAIL_IF_EXISTS | if raw { COPY_FILE_NO_BUFFERING } else { 0 }, &mut state);
     // Unbuffered CopyFileEx is not supported by every file system or removable reader (exFAT SD cards report an OS
     // error): retry the same file with the system cache (#1015). Never retry when the destination exists

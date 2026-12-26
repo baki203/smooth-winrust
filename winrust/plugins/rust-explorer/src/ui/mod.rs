@@ -6,6 +6,8 @@ use super::*;
 use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
 use windows_sys::Win32::{Graphics::Gdi::*, System::SystemInformation::GetTickCount64};
 
+mod backdrop;
+mod devices;
 mod frame;
 mod thumb_rename;
 mod list_draw;
@@ -41,12 +43,14 @@ pub use layout::{clear_remote_tab_drag, new_menu_anchor, place_edit, remote_tab_
 pub(crate) use layout::*;
 pub use paint::{gdiplus_start};
 pub(crate) use paint::*;
-pub use status::{paint_status, status_dirty};
+pub use status::{draw_status, status_dirty};
 pub use tips::{dismiss_tip};
 pub(crate) use tips::*;
 pub use nav_pins::{HOME_ROW, nav_at, nav_hot, nav_pin_hot, nav_pin_zone, nav_refresh, nav_refresh_pins, nav_window, onedrive, onedrive_hidden, pin_action, save_pin, save_pin_place, set_onedrive_hidden};
 pub(crate) use nav_pins::*;
 pub use drives::{command_row, MAPDRIVE, drive_rows, drive_text, nav_dirty, nav_init, nav_path};
+pub(crate) use backdrop::*;
+pub(crate) use devices::*;
 pub(crate) use drives::*;
 pub use nav_layout::{layout_children};
 pub(crate) use nav_layout::*;
@@ -204,7 +208,7 @@ pub(crate) fn hv(key: i32, on: bool) -> f32 {
     }
     let t = now();
     let v = HV.with_borrow_mut(|m| {
-        let e = m.entry(key).or_insert((0.0, t));
+        let e = m.entry(key).or_insert((target, t)); // first seen: as it is. Easing in kept the list of a new window waiting for 0.1 s
         let dt = t.saturating_sub(e.1).min(50) as f32;
         e.1 = t;
         e.0 = if e.0 < target { (e.0 + dt / 120.0).min(target) } else { (e.0 - dt / 200.0).max(target) };

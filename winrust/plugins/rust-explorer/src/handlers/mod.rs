@@ -78,14 +78,12 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             slideshow::start();
             SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
         } else {
-            SetTimer(h, 11, 1500, None); // refresh_if_changed
             let (thumbs, size) = folders::default_view();
             VIEW_SIZE.store(size, Relaxed);
             THUMB_PX.store(ui::sc(size), Relaxed);
             viewmode::size_set(size);
             let himl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 64, 64);
             put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
-            sh::start_thumbs(h as isize);
             THUMBS.store(thumbs, Relaxed);
             compact::set(compact_marker().exists());
             load_show_hidden();
@@ -114,29 +112,20 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.ghiml = ghiml; st.tab = tab; st.edit = edit; st.tabs = vec![Tab::new(PathBuf::new())]; });
         if !desk() { details::init(h); }
         if !desk() { ui::place_edit(tab); }
+        if !desk() { return 0; } // the folder and the rest: `opening::open`
         clipcue::listen(h); // cut / copied files wait with a cue (#681)
         let _ = sh::register_drop(list as _, h as isize);
-        if !glist.is_null() { let _ = sh::register_drop(glist as _, h as isize); }
-        if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
-        if !desk() { let _ = sh::register_tab_drop(tab as _, h as isize); } // files dropped onto a tab go to its folder
-        if desk() && icons_hidden() { ShowWindow(list, SW_HIDE); }
+        if icons_hidden() { ShowWindow(list, SW_HIDE); }
         // live wallpaper: the list is see-through (colour key), so over empty desktop OLE finds the wallpaper window under it,
         // and walks up from there to the desktop window: it must accept the drop too
-        if desk() { let _ = sh::register_drop(h as _, h as isize); }
-        let (start, pick) = if desk() { (sh::desktop_dirs().into_iter().next().unwrap_or_default(), None) } else { window_target() };
-        load(h, start);
-        // the list is still 0x0 here, so scrolling to the row now is lost: select it once the window is shown and sized
-        if let Some(name) = pick { let _ = wm::SELECT.post(h as isize, name); }
-        if desk() {
-            use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
-            let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
-            dirs.extend(pins::load(&[]));
-            shellwin::register_resident(&dirs);
-            classic::start(h);
-        } else {
-            shellwin::navigated(&cur_dir());
-            shellwin::register(h as isize);
-        }
+        let _ = sh::register_drop(h as _, h as isize);
+        load(h, sh::desktop_dirs().into_iter().next().unwrap_or_default());
+        use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
+        let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
+        dirs.extend(pins::load(&[]));
+        shellwin::register_resident(&dirs);
+        classic::start(h);
+        standby::soon(h, 20_000); // the first folder window, once signing in has calmed down
         0
 }
 

@@ -892,6 +892,45 @@ mod tests {
         println!("BENCH zip small: ours {:.2} s", t.elapsed().as_secs_f64());
     }
 
+    /// Copying small files within one disk: `set RX_ZIP=<folder>`, then `... --release bench_copy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_copy() {
+        let Some(src) = std::env::var_os("RX_ZIP").map(PathBuf::from) else { return };
+        let dst = src.with_extension("copy");
+        for _ in 0..4 {
+            let _ = fs::remove_dir_all(&dst);
+            fs::create_dir_all(&dst).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let t = Instant::now();
+            copy_now(std::slice::from_ref(&src), &dst, false, &Progress::new(String::new())).unwrap();
+            println!("BENCH copy {:.2} s", t.elapsed().as_secs_f64());
+        }
+        let count = |d: &Path| fs::read_dir(d).unwrap().flatten().map(|e| e.metadata().unwrap().len()).fold((0, 0), |a, n| (a.0 + 1, a.1 + n));
+        assert_eq!(count(&src), count(&dst.join(src.file_name().unwrap())));
+        let _ = fs::remove_dir_all(&dst);
+    }
+
+    /// Packing alone, seven times: `set RX_ZIP=<folder>` (the archive goes beside it), then
+    /// `cargo test -p rust-explorer --release bench_zip -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_zip() {
+        let Some(src) = std::env::var_os("RX_ZIP").map(PathBuf::from) else { return };
+        let dest = src.with_extension("ours.zip");
+        let mut ms: Vec<f64> = (0..7)
+            .map(|_| {
+                let _ = fs::remove_file(&dest);
+                let t = Instant::now();
+                zip_now(std::slice::from_ref(&src), &dest, &Progress::new(String::new())).unwrap();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        println!("BENCH zip {ms:.0?} ms, {} KB", fs::metadata(&dest).unwrap().len() / 1024);
+        ms.sort_by(f64::total_cmp);
+        println!("BENCH zip median {:.1} ms", ms[3]);
+    }
+
     #[test]
     fn volumes_and_names() {
         assert!(same_volume(Path::new(r"C:\a"), Path::new(r"c:\b\c")));

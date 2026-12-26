@@ -34,8 +34,11 @@ fn d3d_device() -> Result<ID3D11Device> {
     unsafe {
         let mut dev = None;
         let mut last = Error::empty();
-        for kind in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
-            match D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None) {
+        // Left to itself, the rasteriser keeps a thread, a compiler and a workspace for each processor. This way everything
+        // is done on the thread that paints, which for pictures of this size takes no longer.
+        let alone = D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+        for (kind, how) in [(D3D_DRIVER_TYPE_WARP, alone), (D3D_DRIVER_TYPE_HARDWARE, Default::default())] {
+            match D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | how, None, D3D11_SDK_VERSION, Some(&mut dev), None, None) {
                 Ok(()) => break,
                 Err(e) => last = e,
             }
@@ -87,6 +90,7 @@ impl Gfx {
     pub fn trim(&self) {
         unsafe {
             self.device.borrow().ClearResources(0);
+            let _ = self.surfaces.Trim();
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
                 d.Trim();
             }

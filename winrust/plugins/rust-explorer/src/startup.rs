@@ -113,15 +113,30 @@ pub(super) fn parse_tab(s: &str) -> Option<(PathBuf, Option<String>)> {
     (!dir.is_empty()).then(|| (dir.into(), (!name.is_empty()).then(|| name.to_string())))
 }
 
-/// Hands this start's folder to the open window as a new tab; false = there is none, or it does not answer.
-pub(super) fn give_to_open_window() -> bool {
-    use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+/// Hands this start's folder to a window that is there already: a tab of the open one (single-window option), or the one
+/// that waits for it. False = this process opens its own.
+pub(super) fn give_away(new_window: bool) -> bool {
     let (dir, name) = window_target();
     let dir = if this_pc(&dir) || sh::is_portable(&dir) { dir } else { std::path::absolute(&dir).unwrap_or(dir) };
+    if !new_window && single_marker().exists() && give_to_open_window(&dir, name.as_deref()) { return true; }
+    standby::started_normally() && standby::hand_over(&dir, name.as_deref())
+}
+
+/// `dir` in a window of its own without starting a process for it; false = start one. The single-window option needs one:
+/// it looks for the open window.
+pub(super) fn waiting_window_takes(dir: &Path, pick: Option<&str>) -> bool { !single_marker().exists() && standby::hand_over(dir, pick) }
+
+/// Hands the folder to the open window as a new tab; false = there is none, or it does not answer.
+fn give_to_open_window(dir: &Path, name: Option<&str>) -> bool {
+    use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
     let text = w(&format!("{}\0{}", dir.display(), name.unwrap_or_default()));
     unsafe {
-        let open = FindWindowW(w("RustExplorer").as_ptr(), ptr::null());
-        if open.is_null() { return false; }
+        let (class, mut open) = (w("RustExplorer"), ptr::null_mut());
+        loop {
+            open = FindWindowExW(ptr::null_mut(), open, class.as_ptr(), ptr::null());
+            if open.is_null() { return false; }
+            if IsWindowVisible(open) != 0 { break; } // else the one that waits (standby/)
+        }
         let mut pid = 0;
         GetWindowThreadProcessId(open, &mut pid);
         AllowSetForegroundWindow(pid);

@@ -537,6 +537,12 @@ impl State {
             }
         }
     }
+    /// Pictures that are painted now stay on the screen without the copy the painter made of them.
+    pub fn unload(&self) {
+        let icons = self.icons.borrow();
+        let cover = self.cover.as_ref().map(|c| &c.1);
+        icons.values().flatten().chain(cover).for_each(|b| b.unload());
+    }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
         let (id, name) = (&n.aumid, &n.app);

@@ -109,7 +109,7 @@ fn shell_enumeration_keeps_partial_batches_and_restarts_on_failure() {
 }
 
 /// The devices under This PC that are not drives (no file-system path): phones, cameras, media players.
-pub fn portable_devices() -> Vec<String> {
+fn devices() -> Vec<(String, IShellItem)> {
     unsafe {
         let Ok(pc) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None) else { return vec![] };
         children(&pc).unwrap_or_default().iter().filter_map(|it| {
@@ -119,11 +119,20 @@ pub fn portable_devices() -> Vec<String> {
             if a & SFGAO_FOLDER.0 == 0 || a & (SFGAO_FILESYSTEM.0 | SFGAO_FILESYSANCESTOR.0) != 0 { return None; }
             let parse = name_of(it, SIGDN_DESKTOPABSOLUTEPARSING)?;
             if !parse.contains(r"\\?\") { return None; } // device paths (\\?\usb#..., \\?\swd#wpdbusenum#...), not shell folders like Network
-            let shown = name_of(it, SIGDN_NORMALDISPLAY)?;
-            ITEMS.with_borrow_mut(|m| m.insert(PathBuf::from(PORTABLE).join(&shown), it.clone()));
-            Some(shown)
+            Some((name_of(it, SIGDN_NORMALDISPLAY)?, it.clone()))
         }).collect()
     }
+}
+
+/// Whether there is one at all, on any thread with COM: takes about 0.1 s.
+pub fn has_portable_device() -> bool { !devices().is_empty() }
+
+/// Their names; their items are kept for `portable_rows`.
+fn portable_devices() -> Vec<String> {
+    devices().into_iter().map(|(shown, it)| {
+        ITEMS.with_borrow_mut(|m| m.insert(PathBuf::from(PORTABLE).join(&shown), it));
+        shown
+    }).collect()
 }
 
 /// The rows of a portable-device folder: (name, is folder). None when the device is gone.

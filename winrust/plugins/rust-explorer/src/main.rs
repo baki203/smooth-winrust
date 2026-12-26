@@ -20,6 +20,7 @@
 //   that rs-shell converts into %LOCALAPPDATA%\rs-shell\wallpaper.bmp, "fill" style, scaled once at start.
 //   shortcuts: wallpaper is loaded once (changing it needs a restart), icon labels are always white, no background menu /
 //   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
+// rust-explorer --standby  - a folder window made in advance, hidden until a start gives it a folder (src/standby/).
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf, THIS_PC, is_this_pc_address};
@@ -58,7 +59,8 @@ mod menus;
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
 mod drop_effect;
-mod startup; mod navigate;
+mod startup; mod opening; mod navigate; // opening: a folder window up to its first picture
+mod standby; // the next folder window, made in advance and hidden
 mod rowicons; // the icons of the file list, read in the background
 mod details; // the details pane on the right of the list (icon, name, type / size / location / date, Properties)
 mod finding;
@@ -69,7 +71,7 @@ mod thumbq; // which picture is made next: the rows on screen first
 mod viewmode; mod compact; // compact (#1786): "Decrease space between items", spacing numbers, pure and tested
 mod folders; // each folder's sort order, view and how often it is opened
 mod wm;
-use wm::{WM_DESKCHANGED, WM_DESTHUMB, WM_DIRSIZE, WM_GO, WM_JOB, WM_LABEL_FULL, WM_LOOK, WM_NAV, WM_NET, WM_RENAMED, WM_RETRY, WM_SEARCH, WM_SELECT, WM_TAB, WM_TAB_DRAG, WM_TAB_DRAG_LEAVE, WM_TAB_MOVE, WM_THUMB};
+use wm::{WM_DESKCHANGED, WM_DESTHUMB, WM_DIRSIZE, WM_GO, WM_JOB, WM_LABEL_FULL, WM_LOOK, WM_NAV, WM_NET, WM_RENAMED, WM_RETRY, WM_SEARCH, WM_TAB, WM_TAB_DRAG, WM_TAB_DRAG_LEAVE, WM_TAB_MOVE, WM_THUMB};
 use places::*;
 use desktop::*;
 use listing::*;
@@ -128,7 +130,8 @@ fn main() {
         return;
     }
     let desktop = winrust_common::launch::args().nth(1).as_deref() == Some("--desktop");
-    if !desktop && !bin && startup::forward_file_window() { return; }
+    let waiting = winrust_common::launch::args().nth(1).as_deref() == Some(standby::ARG);
+    if waiting && !standby::begin() || !desktop && !bin && !waiting && startup::forward_file_window() { return; }
     let _desktop_guard = if desktop {
         match claim_desktop_instance() {
             Some(g) => Some(g),
@@ -138,9 +141,9 @@ fn main() {
         None
     };
     let new_window = winrust_common::launch::args().skip(1).any(|arg| arg == "--new-window");
-    if !bin && !new_window && !desktop && single_marker().exists() && give_to_open_window() { return; }
+    if !bin && !desktop && !waiting && give_away(new_window) { return; }
     sh::init();
-    if !bin { pins::import_explorer_once(&pins::known_folders()); }
+    if !bin { pins::import_explorer_once(); }
     unsafe {
         // DPI awareness is declared in the manifest. The screen DPI is just the startup default.
         ui::init_scale();
@@ -175,24 +178,15 @@ fn main() {
             SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             ptr::null_mut()
         } else {
-            // where it was last closed, maximized again if it was (#71); a first start gets the default size
-            let p = winrust_common::place::centered(ui::sc(1000), ui::sc(660));
-            let win = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, 0 as _, 0 as _, inst, ptr::null());
-            winrust_common::icons::apply(win, 1);
-            match saved_place() {
-                // the same API that saved it: rcNormalPosition is in work-area coordinates, which CreateWindow does not use
-                Some((max, r)) => {
-                    let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
-                    wp.length = size_of::<WINDOWPLACEMENT>() as u32;
-                    wp.showCmd = if max { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as u32;
-                    wp.rcNormalPosition = r;
-                    SetWindowPlacement(win, &wp);
-                }
-                None => { ShowWindow(win, SW_SHOWNORMAL); }
+            if waiting {
+                let Some(win) = standby::host(inst, &cls) else { return };
+                win
+            } else {
+                let win = opening::create(inst, &cls);
+                let (dir, pick) = window_target();
+                opening::open(win, dir, pick);
+                win
             }
-            // a folder opened from another app came up behind the window in front: Windows refused it the foreground (#272)
-            if IsIconic(win) == 0 && GetForegroundWindow() != win { winrust_common::fg::force(win); }
-            win
         };
         let mut msg = std::mem::zeroed();
         while winrust_common::msg::next(&mut msg) {

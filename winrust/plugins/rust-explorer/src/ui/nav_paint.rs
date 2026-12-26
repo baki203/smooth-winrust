@@ -8,20 +8,17 @@ use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAV
 use winrust_common::{backbuf::BackBuffer, tf};
 use crate::wm::WM_UI;
 
-pub(crate) unsafe fn paint_nav(hwnd: HWND) {
-    nav_scroll(hwnd, 0); // the window grew or a drive left: back inside the list
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let wdc = BeginPaint(hwnd, &mut ps);
+pub(crate) unsafe fn draw_nav(hwnd: HWND, wdc: HDC) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     thread_local!(static FRAME: BackBuffer = const { BackBuffer::new() });
     let dc = FRAME.with(|f| f.get(wdc, cr.right, cr.bottom));
-    if dc.is_null() { EndPaint(hwnd, &ps); return; }
+    if dc.is_null() { return; }
     BUSY.set(false);
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    backdrop(dc, cr, Part::Nav);
     SetBkMode(dc, TRANSPARENT as i32);
     let (f_txt, f_head, f_glyph, f_small) = (kept_font(13, 400, ui_face()) as HFONT, kept_font(12, 600, ui_face()) as HFONT, kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(11, 400, ui_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
@@ -88,7 +85,6 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
     FRAME.with(|f| f.show(wdc, &cr));
     SelectObject(dc, of);
     if BUSY.get() { winrust_common::frames::next(hwnd, 4); } else { KillTimer(hwnd, 4); }
-    EndPaint(hwnd, &ps);
 }
 
 pub(crate) unsafe fn stop_nav_anim(h: HWND) {
@@ -123,7 +119,10 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
     let x = (lp & 0xFFFF) as i16 as i32;
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     match m {
-        WM_PAINT => paint_nav(h),
+        WM_PAINT => {
+            nav_scroll(h, 0); // the window grew or a drive left: back inside the list
+            paint(h, draw_nav);
+        }
         WM_ERASEBKGND => return 1,
         WM_DESTROY => stop_nav_anim(h),
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }

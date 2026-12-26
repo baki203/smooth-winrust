@@ -108,10 +108,8 @@ impl Deflater {
 
     fn matched(&mut self, data: &[u8], out: &mut Vec<u8>) {
         let h = self.hist.len();
-        let mut buf = Vec::with_capacity(h + data.len());
-        buf.extend_from_slice(&self.hist);
-        buf.extend_from_slice(data);
-        let d = &buf[..];
+        let joined;
+        let d = if h == 0 { data } else { joined = [&self.hist[..], data].concat(); &joined[..] };
         self.head.fill(u32::MAX);
         self.next_ins = 0;
         for j in 0..h {
@@ -265,16 +263,21 @@ impl Deflater {
     }
 }
 
-/// The whole of `data` as one deflate stream.
-pub fn deflate(data: &[u8]) -> Vec<u8> {
-    let mut d = Deflater::new();
-    let mut out = Vec::with_capacity(data.len() / 2 + 64);
-    for c in data.chunks(CHUNK) {
-        d.chunk(c, &mut out);
+impl Deflater {
+    /// The whole of `data` as one deflate stream. What was compressed before leaves no trace: `matched` clears the heads of
+    /// the chains, and a chain is only followed from there.
+    pub fn whole(&mut self, data: &[u8]) -> Vec<u8> {
+        self.bw = BitW { acc: 0, n: 0 };
+        self.hist.clear();
+        let mut out = Vec::with_capacity(data.len() / 4 + 64);
+        for c in data.chunks(CHUNK) { self.chunk(c, &mut out); }
+        self.finish(&mut out);
+        out
     }
-    d.finish(&mut out);
-    out
 }
+
+#[cfg(test)]
+pub fn deflate(data: &[u8]) -> Vec<u8> { Deflater::new().whole(data) }
 
 pub const CHUNK: usize = 1 << 20;
 pub(super) const FLUSH_AT: usize = (1 << 19) + WIN;

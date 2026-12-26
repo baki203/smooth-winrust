@@ -2,6 +2,7 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 // ---------- navigation pane (left): quick access folders and the drives, like Explorer's ----------
 
@@ -45,12 +46,6 @@ thread_local! {
     pub(crate) static NAV_LAST_DW: Cell<i32> = const { Cell::new(-1) };
     pub(crate) static NAV_DRAG: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // (screen x at drag start, nav width px at drag start)
     pub(crate) static NAV_GRIP_HOT: Cell<bool> = const { Cell::new(false) };
-}
-
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn timeBeginPeriod(uPeriod: u32) -> u32;
-    fn timeEndPeriod(uPeriod: u32) -> u32;
 }
 
 /// Raises the timer resolution while a drag runs, so its 8 ms layout timer ticks smoothly; pair every call with `false`.
@@ -199,7 +194,7 @@ pub fn nav_refresh_pins() {
 /// Reads the drives again: one was plugged in or removed (#186).
 pub fn nav_refresh() {
     let h = NAVWND.get() as HWND;
-    if !h.is_null() { cancel_nav_drag(); nav_init(h); nav_dirty(); }
+    if !h.is_null() { cancel_nav_drag(); fill_nav(); nav_dirty(); ask_devices(unsafe { GetParent(h) }); }
 }
 
 pub fn nav_window() -> isize { NAVWND.get() }

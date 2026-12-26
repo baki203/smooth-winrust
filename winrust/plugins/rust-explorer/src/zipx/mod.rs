@@ -5,56 +5,6 @@ use std::io::{Read, Write};
 #[cfg(test)]
 use std::{fs, io, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
-// ---------- CRC-32 ----------
-
-const fn crc_tables() -> [[u32; 256]; 8] {
-    let mut t = [[0u32; 256]; 8];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[0][i] = c;
-        i += 1;
-    }
-    let mut i = 0;
-    while i < 256 {
-        let mut s = 1;
-        while s < 8 {
-            t[s][i] = (t[s - 1][i] >> 8) ^ t[0][(t[s - 1][i] & 0xFF) as usize];
-            s += 1;
-        }
-        i += 1;
-    }
-    t
-}
-static CRC: [[u32; 256]; 8] = crc_tables();
-
-/// CRC-32 of `data` continuing `crc` (start with 0).
-pub fn crc32(crc: u32, data: &[u8]) -> u32 {
-    let mut c = !crc;
-    let mut ch = data.chunks_exact(8);
-    for b in &mut ch {
-        let lo = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) ^ c;
-        let hi = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-        c = CRC[7][(lo & 0xFF) as usize]
-            ^ CRC[6][((lo >> 8) & 0xFF) as usize]
-            ^ CRC[5][((lo >> 16) & 0xFF) as usize]
-            ^ CRC[4][(lo >> 24) as usize]
-            ^ CRC[3][(hi & 0xFF) as usize]
-            ^ CRC[2][((hi >> 8) & 0xFF) as usize]
-            ^ CRC[1][((hi >> 16) & 0xFF) as usize]
-            ^ CRC[0][(hi >> 24) as usize];
-    }
-    for &b in ch.remainder() {
-        c = CRC[0][((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
-    }
-    !c
-}
-
 // ---------- shared deflate tables ----------
 
 const LBASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
@@ -100,6 +50,8 @@ fn rev_bits(mut c: u32, n: u32) -> u32 {
 }
 
 
+mod crc;
+pub use crc::crc32;
 mod deflate;
 mod huffman;
 mod inflate;
@@ -110,7 +62,9 @@ use deflate::{deflate, CHUNK};
 #[cfg(test)]
 use inflate::{copy_match, inflate};
 pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with};
-pub use write::{Prepared, prepare, Writer, dos_time};
+mod pack;
+pub use pack::{Packer, Prepared};
+pub use write::{Writer, dos_time};
 #[cfg(test)]
 use write::{set_mtime};
 #[cfg(test)]
@@ -138,6 +92,8 @@ pub(crate) fn unused(path: std::path::PathBuf) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prepare(name: String, path: &Path) -> io::Result<Prepared> { Packer::new().prepare(name, path, 1 << 30).map(Option::unwrap) }
     use std::io::Read;
 
     fn sample(n: usize, seed: u32) -> Vec<u8> {

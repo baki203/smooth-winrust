@@ -1,7 +1,9 @@
 //! Reading the databases of other programs, with the SQLite that comes with Windows.
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::fs::File;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::time::SystemTime;
 
 #[link(name = "winsqlite3", kind = "raw-dylib")]
 extern "system" {
@@ -18,6 +20,16 @@ extern "system" {
 const READONLY: c_int = 1;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
+
+/// Changes whenever something was written, and costs next to nothing to ask for. `None` when there is no such database.
+pub fn stamp(db: &Path) -> Option<(u64, SystemTime)> {
+    let mut log = db.as_os_str().to_owned();
+    log.push("-wal");
+    // New entries go to a second file first, which is not there while the program is closed. The time
+    // in the folder lags behind, only an open file tells the real one.
+    let m = File::open(log).or_else(|_| File::open(db)).ok()?.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
 
 /// Open only as long as it is needed: a program may want to replace its file.
 pub struct Db(*mut c_void);

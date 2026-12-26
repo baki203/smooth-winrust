@@ -9,10 +9,15 @@ use winrust_common::{lang, Lang, t, tf};
 pub(crate) struct Days { pub(crate) today: String, pub(crate) yest: String }
 
 pub(crate) fn days_now() -> Days {
+    let now = days_ago(0);
+    Days { today: date_text(now), yest: date_text(now.saturating_sub(864_000_000_000)) } // 24 h in 100 ns ticks
+}
+
+/// The FILETIME `n` times 24 hours ago.
+pub(crate) fn days_ago(n: u64) -> u64 {
     let mut now: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
     unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now) };
-    let now = (now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64;
-    Days { today: date_text(now), yest: date_text(now.saturating_sub(864_000_000_000)) } // 24 h in 100 ns ticks
+    ((now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64).saturating_sub(n * 864_000_000_000)
 }
 
 /// "Today, 09:48" / "Yesterday, 21:50" for recent files, the plain date otherwise.

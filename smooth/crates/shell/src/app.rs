@@ -1,7 +1,7 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
-use crate::jobs::{self, Link, Loader, Msg};
+use crate::jobs::{self, Link, Msg};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
@@ -129,10 +129,9 @@ pub struct Services {
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
-    pub light: Sender<power::Cmd>,
+    pub light: util::Worker<power::Cmd>,
     pub stats: Sender<Option<bool>>,
-    pub clips: Sender<()>,
-    pub loader: Loader,
+    pub clips: util::Worker<()>,
 }
 
 /// How it was started.
@@ -253,11 +252,10 @@ impl App {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
-            notes: notify::start(link.post(Msg::Notes)),
+            notes: notify::start(link.post(Msg::Notes), jobs::sender_name(&link)),
             light: power::brightness(link.post(Msg::Screens)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
-            loader: Loader::new(&link),
         };
         let mut a = App {
             gfx,
@@ -423,6 +421,10 @@ impl App {
     }
 
     fn refresh(&mut self, dirty: u32) {
+        // Painting something new takes more room than keeping it. What ticks all the time paints the same again.
+        if dirty & !(topic::STATS | topic::CLOCK | topic::AGENDA | topic::TIMER) != 0 {
+            self.after(Tick::Trim, 20_000);
+        }
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -450,7 +452,7 @@ impl App {
         for k in wanted {
             // Remember that it is on its way, or it would be asked for with every repaint.
             if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
-                self.to.loader.load(k);
+                jobs::picture(&self.link, k);
             }
         }
         self.check_focus();
@@ -670,6 +672,7 @@ impl App {
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
+                    self.st.unload();
                     self.gfx.trim();
                     util::give_back();
                 }
@@ -702,7 +705,7 @@ impl App {
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
-                    let _ = self.to.clips.send(());
+                    self.to.clips.send(());
                 }
             }
             Ev::Settings(what) => {
@@ -958,6 +961,10 @@ impl App {
                     self.dirty |= topic::ICONS;
                 }
                 st.apps = v;
+                // What Start begins with is there before it is opened for the first time.
+                for k in crate::views::start::first(st) {
+                    st.icon(&k);
+                }
                 self.mend_pins();
                 self.windows();
                 self.refresh_search();
@@ -1155,7 +1162,12 @@ impl App {
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
-        let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
+        let finest = self.screens.iter().map(|s| s.scale).fold(1.0, f32::max);
+        let cover = (crate::views::widgets::COVER * finest).ceil() as u32;
+        if media::COVER.swap(cover, Relaxed) != cover {
+            let _ = self.to.media.send(media::Cmd::Song);
+        }
+        let px = if finest > 1.55 { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
@@ -1180,7 +1192,7 @@ impl App {
             return;
         }
         self.start_over();
-        let _ = self.to.light.send(power::Cmd::Refresh);
+        self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
@@ -1569,7 +1581,7 @@ impl App {
             What::Quick(q) => {
                 self.st.mode = power::mode();
                 self.st.plans = power::plans();
-                let _ = self.to.light.send(power::Cmd::Refresh);
+                self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
                         self.forget_password();

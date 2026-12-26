@@ -147,6 +147,19 @@ pub unsafe fn resize_column(list: HWND, k: usize, target: i32) {
     }
 }
 
+/// Every digit as a zero, which no other is wider than: all plain dates are one text to measure, and all sizes of a length.
+fn zeros(s: &str) -> String { s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect() }
+
+/// What `date_text` gives for any day but today and yesterday, as `zeros` sees it.
+const PLAIN_DATE: &str = "0000-00-00 00:00";
+
+#[cfg(test)]
+#[test]
+fn older_dates_all_measure_the_same() {
+    assert_eq!(zeros(&friendly_date(days_ago(3))), PLAIN_DATE);
+    assert_eq!((zeros("12,3 MB"), zeros("Datei")), ("00,0 MB".into(), "Datei".into()));
+}
+
 /// Measures the header and the widest value of the Date modified, Type and Size columns: those widths are each
 /// column's minimum, so a column never shrinks below the text it shows. With `keep` the widths the user dragged
 /// stay (a sort, or a reload of the same folder); without it they fit the content again (another folder, another
@@ -175,11 +188,15 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
         SelectObject(dc, old);
     }
     let old = SelectObject(dc, f_reg as HGDIOBJ);
+    let mut seen = std::collections::HashSet::new(); // measuring is slow, and most rows repeat what others show
     let mut fit = |k: usize, s: &str, pad: i32| {
+        let s = zeros(s);
+        if !seen.insert((k, s.clone())) { return; }
+        let s = &s;
         let width = label_width(dc, s) + sc(pad);
         min[k] = min[k].max(width.min(sc(280)));
     };
-    let days = days_now(); // one "today" for every row measured
+    let (days, plain) = (days_now(), days_ago(3)); // one "today" for every row measured; before `plain` a day has no name
     ST.with_borrow(|st| {
         for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
             if drives {
@@ -187,7 +204,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
                 fit(1, &drive_text(&r.name, 2), 18);
                 fit(2, &drive_text(&r.name, 3), 24);
             } else {
-                fit(0, &friendly_date_in(date_text(r.time), &days), 18);
+                fit(0, &if r.time != 0 && r.time < plain { PLAIN_DATE.into() } else { friendly_date_in(date_text(r.time), &days) }, 18);
                 let kind = if search && Path::new(&r.name).is_absolute() {
                     Path::new(&r.name).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())
                 } else { type_text(&r.name, r.dir) };

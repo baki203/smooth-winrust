@@ -2,14 +2,14 @@
 //!
 //! Before anything is hidden the original state is written to a file. As long as that file
 //! exists the taskbar is ours to restore: on exit, by the guard process, or on the next start.
-use crate::util::data_dir;
+use crate::util::{data_dir, Worker};
 use std::cell::Cell;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -22,6 +22,24 @@ fn note() -> PathBuf {
     data_dir().join("taskbar.txt")
 }
 
+/// Whether a taskbar window belongs to Explorer. It never changes hands, so one look at its process is enough: programs
+/// ask the tray host up to a hundred times a second, and each time this is asked too.
+fn of_explorer(h: HWND, pid: u32) -> bool {
+    static KNOWN: Mutex<Vec<(isize, u32, bool)>> = Mutex::new(vec![]);
+    let mut known = KNOWN.lock().unwrap();
+    if let Some(k) = known.iter().find(|k| (k.0, k.1) == (h.0 as isize, pid)) {
+        return k.2;
+    }
+    // Not remembered when Windows does not say: the process may just be starting.
+    let Some(path) = crate::util::process_path(pid) else { return false };
+    let yes = path.to_lowercase().ends_with("\\explorer.exe");
+    if known.len() >= 16 {
+        known.clear();
+    }
+    known.push((h.0 as isize, pid, yes));
+    yes
+}
+
 /// Explorer's taskbars. The tray host of this app has the same class name and must not be touched.
 pub fn explorer_bars() -> Vec<HWND> {
     let mut out = vec![];
@@ -31,7 +49,7 @@ pub fn explorer_bars() -> Vec<HWND> {
             while let Ok(h) = FindWindowExW(None, after, class, None) {
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&mut pid));
-                if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
+                if pid != GetCurrentProcessId() && of_explorer(h, pid) {
                     out.push(h);
                 }
                 after = Some(h);
@@ -56,13 +74,8 @@ fn set_state(state: u32) {
 /// of its own does the asking, one thing after the other, and the interface never stands still for it.
 fn ask(what: impl FnOnce() + Send + 'static) {
     type Job = Box<dyn FnOnce() + Send>;
-    static ASKER: OnceLock<Sender<Job>> = OnceLock::new();
-    let asker = ASKER.get_or_init(|| {
-        let (tx, rx) = channel::<Job>();
-        crate::util::thread("taskbar", move || rx.into_iter().for_each(|job| job()));
-        tx
-    });
-    let _ = asker.send(Box::new(what));
+    static ASKER: OnceLock<Worker<Job>> = OnceLock::new();
+    ASKER.get_or_init(|| Worker::new("taskbar", |jobs: Vec<Job>| jobs.into_iter().for_each(|job| job()))).send(Box::new(what));
 }
 /// Wait until all that was asked so far is done, but not for longer than that.
 pub fn finish(time: Duration) -> bool {
@@ -280,6 +293,14 @@ mod tests {
     fn a_strip_leaves_the_rest_of_its_own_monitor() {
         assert_eq!(beside([0, 0, 3440, 1440], true, 60), [0, 60, 3440, 1440]);
         assert_eq!(beside([-1080, -784, 0, 1136], false, 48), [-1080, -784, 0, 1088]);
+    }
+    #[test]
+    fn the_owner_of_a_window_is_looked_up_once() {
+        let (h, me) = (HWND(0x7fff_1234 as _), unsafe { GetCurrentProcessId() });
+        assert!(!of_explorer(h, me) && !of_explorer(h, me));
+        let since = Instant::now();
+        (0..1000).for_each(|_| assert!(!of_explorer(h, me)));
+        assert!(since.elapsed() < Duration::from_millis(5), "{:?}: that is no lookup", since.elapsed());
     }
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {

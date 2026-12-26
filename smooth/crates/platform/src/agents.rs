@@ -2,7 +2,6 @@
 use crate::sqlite::Db;
 use smooth_core::agents::Row;
 use std::ffi::CStr;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -17,11 +16,7 @@ fn database(root: &Path) -> PathBuf {
 /// Changes whenever something was written, and costs next to nothing to ask for. `None` when T3 Code has
 /// not been used on this computer.
 pub fn stamp(root: &Path) -> Option<(u64, SystemTime)> {
-    let db = database(root);
-    // New entries go to a second file first, which is not there while the program is closed. The time
-    // in the folder lags behind, only an open file tells the real one.
-    let m = File::open(db.with_extension("sqlite-wal")).or_else(|_| File::open(&db)).ok()?.metadata().ok()?;
-    Some((m.len(), m.modified().ok()?))
+    crate::sqlite::stamp(&database(root))
 }
 
 /// Only what has moved in the last days, and of a conversation nothing but its title.

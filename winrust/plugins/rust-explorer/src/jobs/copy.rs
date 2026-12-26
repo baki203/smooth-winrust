@@ -1,5 +1,5 @@
 use super::*;
-use super::volume::{copy_file, io_threads, long_path};
+use super::volume::{SMALL, copy_file, io_threads, long_path, small_threads};
 use super::under::Under;
 use super::walk::{Entry, folder_link_in, free_name_beside, is_folder_link, path_inside, walk_in};
 use crate::exact as fs;
@@ -154,15 +154,22 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
     files.sort_by_key(|e| std::cmp::Reverse(e.2)); // big ones first: the small ones fill the gaps at the end
     let threads = io_threads(from, Some(to));
     let separate_ssds = threads == 8; // io_threads gives 8 only when both ends are different SSDs
-    let next = AtomicU64::new(0);
+    // the big ones are first: only the first `threads` workers take them, all take the small ones
+    let bigs = files.partition_point(|e| e.2 > Some(SMALL)) as u64;
+    let (next_big, next_small) = (AtomicU64::new(0), AtomicU64::new(bigs));
     let errors: Mutex<Vec<String>> = Mutex::new(vec![]);
     let skipped = Mutex::new(std::collections::HashSet::new());
     std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
+        for worker in 0..threads.max(small_threads(from, to).min(files.len())) {
+            let (next_big, next_small, files, errors, skipped, mutated) = (&next_big, &next_small, &files, &errors, &skipped, &mutated);
+            s.spawn(move || {
                 polite_cpu(); // the copy threads themselves, not only the job thread
+                let take = || {
+                    let big = if worker < threads { next_big.fetch_add(1, Relaxed) } else { bigs };
+                    if big < bigs { big } else { next_small.fetch_add(1, Relaxed) }
+                };
                 while p.wait() {
-                    let Some(e) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
+                    let Some(e) = files.get(take() as usize) else { break; };
                     if !p.wait() { break; }
                     p.set_current(&e.1);
                     let dst = to.join(&e.1);

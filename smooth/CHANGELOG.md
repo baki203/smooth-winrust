@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.10.0
+
+### Better
+
+- Needs less memory. The parts that ask Windows about apps and pictures run in a second process that ends when nobody needs it.
+- Notifications are only read when Windows has written a new one down.
+- A file search takes less than a millisecond, and the file index takes a quarter less memory.
+- A folder opens in a fraction of the time, because the next window is already waiting.
+- Packing many small files into a ZIP and copying them is several times faster.
+
 ## 0.9.1
 
 ### Fixed

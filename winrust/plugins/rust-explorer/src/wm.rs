@@ -21,7 +21,6 @@ pub(crate) const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see 
 pub(crate) const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<jobs::JobDone>
 pub(crate) const WM_SHELL_SELECT: u32 = WM_APP + 6; // shell RPC thread -> UI: wp = Box<PathBuf>
 pub(crate) const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, folder name, time, bytes)> (#147)
-pub(crate) const WM_SELECT: u32 = WM_APP + 8; // wp = Box<String>: row to select once the window is up (/select)
 pub(crate) const WM_DESKCHANGED: u32 = WM_APP + 9; // something appeared or vanished on the desktop
 pub(crate) const WM_TAB: u32 = WM_APP + 10; // wp = Box<String>: "folder\0file to select" from another rust-explorer
 pub(crate) const WM_RETRY: u32 = WM_APP + 11; // a rename refused for bad characters: explain and reopen its editor (#683)
@@ -42,6 +41,8 @@ pub(crate) const WM_TAB_MOVE: u32 = WM_APP + 45; // wp = Box<(slot, folder)>: th
 pub(crate) const WM_LOOK: u32 = WM_APP + 46; // pictures are missing on screen: tell thumbq.rs which rows those are (wp: one of them)
 pub(crate) const WM_ROWS: u32 = WM_APP + 48; // folder reader -> UI: wp = Box<listing::Answer>
 pub(crate) const WM_LINK_MADE: u32 = WM_APP + 49; // worker of the New shortcut dialog -> dialog: wp = Box<Result<file, error text>>
+pub(crate) const WM_DEVICES: u32 = WM_APP + 50; // drives, Linux distributions, phones: wp = Box<(era, ui::Devices)>
+pub(crate) const WM_ADOPT: u32 = WM_APP + 51; // a new start gives its folder to this waiting window: wp = Box<standby::Adopted>
 pub(crate) const WM_PREVIEW: u32 = WM_APP + 47; // details preview worker -> pane: picture or icon waiting in PREVIEW_DONE
 
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
@@ -92,7 +93,6 @@ pub(crate) const THUMB: Msg<(u32, usize, isize)> = Msg::new(WM_THUMB);
 pub(crate) const JOB: Msg<crate::jobs::JobDone> = Msg::new(WM_JOB);
 pub(crate) const SHELL_SELECT: Msg<PathBuf> = Msg::new(WM_SHELL_SELECT);
 pub(crate) const DIRSIZE: Msg<(u32, String, u64, u64)> = Msg::new(WM_DIRSIZE);
-pub(crate) const SELECT: Msg<String> = Msg::new(WM_SELECT);
 pub(crate) const TAB: Msg<String> = Msg::new(WM_TAB);
 pub(crate) const RENAMED: Msg<(usize, String)> = Msg::new(WM_RENAMED);
 pub(crate) const SEARCH: Msg<crate::finding::SearchStep> = Msg::new(WM_SEARCH);
@@ -101,6 +101,8 @@ pub(crate) const LABEL_FULL: Msg<(Vec<u16>, usize)> = Msg::new(WM_LABEL_FULL);
 pub(crate) const NET: Msg<(u32, PathBuf, std::io::Result<()>)> = Msg::new(WM_NET);
 pub(crate) const ROWS: Msg<crate::listing::Answer> = Msg::new(WM_ROWS);
 pub(crate) const DESTHUMB: Msg<crate::desk_thumbs::ThumbResult> = Msg::new(WM_DESTHUMB);
+pub(crate) const DEVICES: Msg<(u32, crate::ui::Devices)> = Msg::new(WM_DEVICES);
+pub(crate) const ADOPT: Msg<crate::standby::Adopted> = Msg::new(WM_ADOPT);
 pub(crate) const LINK_MADE: Msg<Result<PathBuf, String>> = Msg::new(WM_LINK_MADE);
 
 /// Wrapping generation counter shared between UI state and background workers.
@@ -145,7 +147,6 @@ mod tests {
             ("WM_JOB", WM_JOB),
             ("WM_SHELL_SELECT", WM_SHELL_SELECT),
             ("WM_DIRSIZE", WM_DIRSIZE),
-            ("WM_SELECT", WM_SELECT),
             ("WM_DESKCHANGED", WM_DESKCHANGED),
             ("WM_TAB", WM_TAB),
             ("WM_RETRY", WM_RETRY),
@@ -166,6 +167,8 @@ mod tests {
             ("WM_LOOK", WM_LOOK),
             ("WM_PREVIEW", WM_PREVIEW),
             ("WM_ROWS", WM_ROWS),
+            ("WM_DEVICES", WM_DEVICES),
+            ("WM_ADOPT", WM_ADOPT),
         ];
         let mut seen = HashSet::new();
         for &(name, id) in ids {
@@ -177,14 +180,14 @@ mod tests {
     #[test]
     fn msg_post_and_take_round_trips() {
         let mut delivered = None;
-        let res = SELECT.post_with("hello.txt".to_string(), |id, raw| {
+        let res = TAB.post_with("hello.txt".to_string(), |id, raw| {
             delivered = Some((id, raw));
             true
         });
         assert!(res.is_ok());
         let (id, raw) = delivered.expect("sink should receive message");
-        assert_eq!(id, WM_SELECT);
-        let got = unsafe { SELECT.take(raw) };
+        assert_eq!(id, WM_TAB);
+        let got = unsafe { TAB.take(raw) };
         assert_eq!(got, "hello.txt");
     }
 
@@ -207,7 +210,7 @@ mod tests {
 
     #[test]
     fn msg_post_rejects_null_hwnd_and_reclaims_payload() {
-        let res = SELECT.post(0, "never-leaked.txt".to_string());
+        let res = TAB.post(0, "never-leaked.txt".to_string());
         assert_eq!(res.unwrap_err(), "never-leaked.txt");
     }
 

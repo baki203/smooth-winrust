@@ -1,35 +1,7 @@
-use super::*; use super::deflate::{CHUNK, Deflater, deflate}; use crate::exact as fs; use std::{io::{self, Write}, path::{Path}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use super::*; use super::{deflate::{CHUNK, Deflater}, pack::Prepared}; use crate::exact as fs; use std::{io::{self, Write}, path::{Path}, time::{Duration, SystemTime, UNIX_EPOCH}};
 // ---------- ZIP container: writing ----------
 
 pub(super) const U32_MAX: u64 = 0xFFFF_FFFF;
-
-/// A file compressed in memory by a worker thread, ready to be written.
-pub struct Prepared {
-    name: String,
-    time: (u16, u16),
-    method: u16,
-    crc: u32,
-    usize: u64,
-    data: Vec<u8>,
-}
-
-impl Prepared {
-    pub fn uncompressed_size(&self) -> u64 {
-        self.usize
-    }
-}
-
-/// Reads and compresses one file (the caller keeps these small: it all sits in memory).
-pub fn prepare(name: String, path: &Path) -> io::Result<Prepared> {
-    let raw = fs::read(path)?;
-    let time = dos_time(path);
-    let crc = crc32(0, &raw);
-    let data = deflate(&raw);
-    if raw.is_empty() || data.len() >= raw.len() {
-        return Ok(Prepared { name, time, method: 0, crc, usize: raw.len() as u64, data: raw });
-    }
-    Ok(Prepared { name, time, method: 8, crc, usize: raw.len() as u64, data })
-}
 
 struct Cd {
     name: String,
@@ -257,9 +229,11 @@ fn local_header(h: &mut Vec<u8>, name: &str, time: (u16, u16), method: u16, crc:
 }
 
 /// (DOS time, DOS date) of the file's modification, in local time.
-pub fn dos_time(p: &Path) -> (u16, u16) {
+pub fn dos_time(p: &Path) -> (u16, u16) { dos_time_of(fs::metadata(p).and_then(|m| m.modified()).ok()) }
+
+pub(super) fn dos_time_of(t: Option<SystemTime>) -> (u16, u16) {
     use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, Storage::FileSystem::FileTimeToLocalFileTime, System::Time::FileTimeToSystemTime};
-    let t = fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let t = t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     let Some(t) = t else { return (0, 0x21) };
     let ft100 = t.as_secs() * 10_000_000 + (t.subsec_nanos() / 100) as u64 + 116_444_736_000_000_000;
     let (ft, mut local, mut st) = (FILETIME { dwLowDateTime: ft100 as u32, dwHighDateTime: (ft100 >> 32) as u32 }, unsafe { std::mem::zeroed::<FILETIME>() }, unsafe { std::mem::zeroed::<SYSTEMTIME>() });
