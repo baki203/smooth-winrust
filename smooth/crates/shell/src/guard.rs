@@ -50,7 +50,14 @@ pub fn watch(pid: u32) {
     taskbar::settle();
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
-    if (code == PANIC || code >= 0xC000_0000) && lived > 60 {
+    if code == PANIC || code >= 0xC000_0000 {
+        if lived <= 60 {
+            // Crashed right after the start: Windows' taskbar is there meanwhile.
+            std::thread::sleep(second * 60);
+            if running() {
+                return;
+            }
+        }
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
         }

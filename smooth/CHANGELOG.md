@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.1
+
+### Fixed
+
+- Smooth no longer ends when a sound device comes or goes, for example with a headset or a remote session. This began with 0.11.0.
+- After two crashes in a row it tries again a minute later, instead of staying away.
+- The progress window of WinRust's file manager does not start white.
+
 ## 0.11.0
 
 ### New

@@ -299,6 +299,10 @@ impl<T: Send + 'static> Worker<T> {
     pub fn staying(name: &'static str, work: impl FnMut(&Worker<T>, Vec<T>) -> Option<Duration> + Send + 'static) -> Worker<T> {
         Worker(Arc::new(Queue { name, todo: Mutex::new((vec![], false)), more: Condvar::new(), work: Mutex::new(Box::new(work)) }))
     }
+    #[cfg(test)]
+    pub fn known(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
     pub fn send(&self, t: T) {
         let mut todo = self.0.todo.lock().unwrap();
         todo.0.push(t);

@@ -101,7 +101,7 @@ pub(super) unsafe fn show(what: &str) -> bool {
     ui::dialog_frame(hw, "\u{E8C8}");
     ui::dark_title(hw);
     if SetTimer(hw, TIMER, 120, None) == 0 { DestroyWindow(hw); return false; }
-    ShowWindow(hw, SW_SHOW);
+    winrust_common::glass::appear(hw, SW_SHOW);
     bring_to_front(hw);
     true
 }

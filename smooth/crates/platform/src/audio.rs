@@ -167,6 +167,8 @@ fn needed(all: Vec<Cmd>) -> Vec<Cmd> {
 struct Mixer {
     e: IMMDeviceEnumerator,
     on_volume: IAudioEndpointVolumeCallback,
+    /// Windows calls it without keeping it alive: whoever registers it has to.
+    on_device: IMMNotificationClient,
     open: Option<(IMMDevice, IAudioEndpointVolume, String)>,
     last: Sound,
     watch: bool,
@@ -174,12 +176,17 @@ struct Mixer {
 }
 // SAFETY: made and used by threads that are all in the one apartment for many threads.
 unsafe impl Send for Mixer {}
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        let _ = unsafe { self.e.UnregisterEndpointNotificationCallback(&self.on_device) };
+    }
+}
 impl Mixer {
     fn new(me: &Worker<Cmd>, post: Post<Sound>) -> Option<Mixer> {
         let e = enumerator().ok()?;
         let on_device: IMMNotificationClient = Listener(me.clone()).into();
         let _ = unsafe { e.RegisterEndpointNotificationCallback(&on_device) };
-        Some(Mixer { e, on_volume: Listener(me.clone()).into(), open: None, last: Sound::default(), watch: false, post })
+        Some(Mixer { e, on_device, on_volume: Listener(me.clone()).into(), open: None, last: Sound::default(), watch: false, post })
     }
     fn turn(&mut self, next: &Cmd) {
         unsafe {
@@ -386,6 +393,14 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn who_windows_tells_of_devices_stays_alive() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let me = Worker::new("test", |_: Vec<Cmd>| ());
+        let Some(m) = Mixer::new(&me, std::sync::Arc::new(|_| ())) else { return }; // a server without sound
+        assert_eq!(me.known(), 3, "the test, and both listeners");
+        drop(m);
+    }
     #[test]
     fn a_dragged_slider_counts_once() {
         let all = vec![Cmd::Refresh, Cmd::Volume(0.1), Cmd::Refresh, Cmd::Volume(0.2), Cmd::Step(1), Cmd::Step(2), Cmd::Session("a".into(), 0.1), Cmd::Session("a".into(), 0.3), Cmd::Session("b".into(), 0.4), Cmd::ToggleMute, Cmd::ToggleMute];
