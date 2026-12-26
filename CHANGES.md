@@ -12,6 +12,7 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 - Ends Explorer processes that stay behind without a window.
 - Gives the desktop's picture back after 20 seconds of rest, about 45 MB on three monitors.
 - Copies files with normal instead of background disk priority.
+- Has the styles Lagoon and Sakura already, taken from WinRust's development version (commit `004cd38`).
 - Updates itself from this repository, with a signing key of its own. Bug reports go here, too.
 - Builds with the GNU toolchain, too. New commands: `windows-search replace` and `windows-search restore`.
 

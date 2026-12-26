@@ -13,6 +13,7 @@ Smooth together with WinRust, as one package. Based on Smooth 0.5.0.
 - The file manager, settings, Task Manager, photo viewer, notepad and calculator of WinRust take the place of the ones of Windows
   on the bar, in Start and in every menu.
 
+- WinRust has two new styles, Lagoon and Sakura: WinRust Settings → Personalization.
 - New versions install themselves: WinRust in the background, Smooth while nobody is at the computer. Settings → About switches it off
   for Smooth.
 

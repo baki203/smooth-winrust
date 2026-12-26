@@ -90,7 +90,7 @@ jobs:
           } finally { Remove-Item $env:WINRUST_SIGNING_KEY -ErrorAction SilentlyContinue }
           # What Smooth shows about a version is the text of its release.
           $log = Get-Content smooth\CHANGELOG.md -Raw
-          $notes = [regex]::Match($log, "(?ms)^## $([regex]::Escape($env:GITHUB_REF_NAME.TrimStart('v')))\s*$(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          $notes = [regex]::Match($log, ('(?ms)^## ' + [regex]::Escape($env:GITHUB_REF_NAME.TrimStart('v')) + '\s*$(.*?)(?=^## |\z)')).Groups[1].Value.Trim()
           if (-not $notes) { throw 'the changelog says nothing about this version' }
           "$notes`n`nFirst time here? Read the warning in the README, unpack the ZIP file and start Install.cmd." | Set-Content notes.md -Encoding utf8
           gh release create $env:GITHUB_REF_NAME "$env:NAME.zip" programs\smooth.exe programs\WinRust.exe manifest.txt manifest.sig --repo $env:GITHUB_REPOSITORY --title "Smooth + WinRust $env:GITHUB_REF_NAME" --notes-file notes.md
