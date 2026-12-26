@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.9.1
+
+### Fixed
+
+- Installing an update of WinRust no longer opens a window of the old Explorer.
+
 ## 0.9.0
 
 Smooth together with WinRust, as one package. Based on Smooth 0.5.0.
