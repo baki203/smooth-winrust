@@ -238,7 +238,7 @@ pub(super) fn run() {
         refresh();
         update_remote_fg(GetForegroundWindow());
         quick::refresh();
-        announce(); // apps already running re-add their icons to us
+        if show_bars() { announce(); } // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         if show_bars() { SetTimer(hwnd, LANG_TIMER, lang::LANG_FAST_MS, None); } // lang_ready slows it down when nothing needs the fast tick
         BAR.store(hwnd as isize, Relaxed);

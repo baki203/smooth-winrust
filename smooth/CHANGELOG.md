@@ -12,7 +12,6 @@ Smooth together with WinRust, as one package. Based on Smooth 0.5.0.
 - Files are found through WinRust's search service, also when Windows Search is off.
 - The file manager, settings, Task Manager, photo viewer, notepad and calculator of WinRust take the place of the ones of Windows
   on the bar, in Start and in every menu.
-
 - WinRust has two new styles, Lagoon and Sakura: WinRust Settings → Personalization.
 - New versions install themselves: WinRust in the background, Smooth while nobody is at the computer. Settings → About switches it off
   for Smooth.
@@ -21,6 +20,11 @@ Smooth together with WinRust, as one package. Based on Smooth 0.5.0.
 
 - Without Explorer, maximised windows stop below the bar, and the space comes back by itself after a full-screen game.
 - Installing a new version over a running one works without Explorer, too.
+
+### Fixed
+
+- Programs with an icon beside the clock no longer freeze for seconds. Smooth and WinRust could wait for each other, and every program
+  that touched its icon waited with them.
 
 ## 0.5.0
 

@@ -199,11 +199,37 @@ fn winrust() -> Option<HWND> {
     None
 }
 
+/// Only Explorer is asked. WinRust has no bar of its own here and nothing to add, and waiting for it stopped every program with an
+/// icon: while WinRust itself asked for the taskbar, both waited for each other, and all the others behind them.
 fn forward(m: u32, w: WPARAM, l: LPARAM, native: Option<HWND>) -> LRESULT {
-    if let Some(h) = native {
-        return send(h, m, w, l, 1500);
+    native.map_or(LRESULT(0), |h| send(h, m, w, l, 1500))
+}
+
+/// `SHAppBarMessage`: the question, a handle to the caller's answer sheet, and the caller. 64-bit programs use a longer form.
+fn strip_request(b: &[u8]) -> Option<(u32, usize, u32)> {
+    let u = |at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
+    if b.len() >= 0x40 {
+        Some((u(0x28)?, u64::from_le_bytes(b[0x30..0x38].try_into().unwrap()) as usize, u(0x38)?))
+    } else {
+        Some((u(0x28)?, u(0x2C)? as usize, u(0x30)?))
     }
-    winrust().map_or(LRESULT(0), |h| send(h, m, w, l, 100))
+}
+/// Where is the taskbar? Some programs show their icon only once they know. The place is the strip that is kept free for the bar.
+unsafe fn tell_place(b: &[u8]) -> LRESULT {
+    let Some((ABM_GETTASKBARPOS, sheet, pid)) = strip_request(b) else { return LRESULT(0) };
+    unsafe {
+        let (mut work, w, h) = (RECT::default(), GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), Default::default());
+        let (edge, at) = if work.top > 0 { (ABE_TOP, [0, 0, w, work.top]) } else { (ABE_BOTTOM, [0, work.bottom.min(h), w, h]) };
+        let to = SHLockShared(HANDLE(sheet as _), pid) as *mut u8;
+        if to.is_null() {
+            return LRESULT(0);
+        }
+        to.add(0x0C).cast::<u32>().write_unaligned(edge);
+        to.add(0x10).cast::<[i32; 4]>().write_unaligned(at);
+        let _ = SHUnlockShared(to as _);
+    }
+    LRESULT(1)
 }
 
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
@@ -228,14 +254,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 let native = explorer();
                 let through = forward(m, w, l, native);
+                if c.dwData == 0 && native.is_none() && !c.lpData.is_null() {
+                    return tell_place(std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize));
+                }
                 if c.dwData != 1 || c.lpData.is_null() {
                     return through;
                 }
                 let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
                 let Some(r) = parse(bytes) else { return through };
-                if let Some(h) = native.and_then(|_| winrust()) {
-                    let _ = send(h, m, w, l, 100);
-                }
                 let mut ok = through;
                 let mut events = vec![];
                 HOST.with_borrow_mut(|host| {
@@ -396,6 +422,19 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_question_for_the_taskbar_is_read_in_both_forms() {
+        let mut b = vec![0u8; 0x40];
+        b[0x28] = ABM_GETTASKBARPOS as u8;
+        b[0x30..0x38].copy_from_slice(&0x1_2345_6789u64.to_le_bytes());
+        b[0x38..0x3C].copy_from_slice(&77u32.to_le_bytes());
+        assert_eq!(strip_request(&b), Some((ABM_GETTASKBARPOS, 0x1_2345_6789, 77)));
+        let mut b = vec![0u8; 0x38];
+        b[0x2C..0x30].copy_from_slice(&0x1234u32.to_le_bytes());
+        b[0x30..0x34].copy_from_slice(&78u32.to_le_bytes());
+        assert_eq!(strip_request(&b), Some((0, 0x1234, 78)));
+        assert_eq!(strip_request(&b[..0x20]), None);
+    }
     fn wire(what: u32, uid: u32, flags: u32, tip: &str) -> Vec<u8> {
         let mut b = vec![0u8; 8 + 956];
         let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());

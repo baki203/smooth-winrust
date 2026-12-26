@@ -97,7 +97,8 @@ pub(crate) fn refresh_status() {
             lowbat::check(up);
         }
         // Back off during startup, then retry once a minute only if the tray is empty.
-        if announce_due(n, TAPPS.with_borrow(|t| t.len())) {
+        // Smooth keeps the icons where it is installed: ours stay empty, and asking for them would make every app add its icon again.
+        if show_bars() && announce_due(n, TAPPS.with_borrow(|t| t.len())) {
             announce();
         }
         if show_bars() {
