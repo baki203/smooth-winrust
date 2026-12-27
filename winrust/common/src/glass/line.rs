@@ -40,14 +40,13 @@ impl Line {
             all.Shapes()?.Append(&stroke)?;
             root.Children()?.InsertAtTop(&all)?;
             target.SetRoot(&root)?;
-            // the black shape that throws the shadow stays hidden behind the program's window
+            // the shape that throws the shadow has no picture of its own: nothing black can look out when it lags a step
             let shade = c.CreateSpriteVisual()?;
             let soft = c.CreateDropShadow()?;
             soft.SetOffset(Vector3 { X: 0.0, Y: 8.0, Z: 0.0 })?;
             soft.SetBlurRadius(36.0)?;
             soft.SetColor(Color { A: 112, R: 0, G: 0, B: 0 })?;
             shade.SetShadow(&soft)?;
-            shade.SetBrush(&c.CreateColorBrushWithColor(Color { A: 255, R: 0, G: 0, B: 0 })?)?;
             below.SetRoot(&shade)?;
             Ok(Line { over: over as isize, h, under, _targets: [target, below], root, all, shade, shape, stroke })
         })();
@@ -96,6 +95,13 @@ pub(super) fn of(h: HWND) -> Option<HWND> { LINES.with(|l| l.try_borrow().ok().a
 pub(super) fn moved(h: HWND, x: i32, y: i32) -> bool {
     let both = LINES.with(|l| l.try_borrow().ok().and_then(|l| l.iter().find(|l| l.over == h as isize).map(|l| (l.h, l.under))));
     both.inspect(|&(line, under)| { super::around::to(line, x, y); super::around::to(under, x - REACH, y - REACH) }).is_some()
+}
+
+/// Out of sight while `h` is sized: it cannot keep step with a window of another program, and between the two a gap or a
+/// square piece showed for single pictures. `around` brings it back.
+pub(super) fn rest(h: HWND) {
+    let both = LINES.with(|l| l.try_borrow().ok().and_then(|l| l.iter().find(|l| l.over == h as isize).map(|l| [l.h, l.under])));
+    for w in both.into_iter().flatten() { unsafe { ShowWindow(w, SW_HIDE) }; }
 }
 
 pub(super) fn gone(h: HWND) {

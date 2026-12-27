@@ -165,15 +165,15 @@ fn own_line(h: HWND, cut: bool) {
                     v
                 });
                 c.push((h as isize, before));
-                // and told at once, so that what the program does about it is done before the cut
+                // told at once, so that what the program does about it is done before the cut; drawn only once it is cut
                 corners::frame_drawn(h, false);
-                SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW | SWP_FRAMECHANGED);
             });
             set(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32);
             set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
             // told to round them, Windows draws its shadow of 8 pixels even with the frame off
             set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32);
-            corners::frame_drawn(h, false);
+            corners::frame_drawn(h, false); // some of them turn it on again
             return;
         }
         let Some((_, before)) = CUT_HAD.with_borrow_mut(|c| c.iter().position(|c| c.0 == h as isize).map(|i| c.swap_remove(i))) else { return };

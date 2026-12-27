@@ -3,6 +3,11 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.6
+
+- Windows of other programs open without a white flash.
+- While they are sized, the thin line and the shadow rest: no gaps or square pieces at the corners.
+
 ## 0.11.5
 
 - Windows of other programs: the round corners are clean, no square shadow behind them. They now cast a soft round shadow of their own.

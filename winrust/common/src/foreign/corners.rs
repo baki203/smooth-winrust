@@ -156,7 +156,8 @@ pub(super) fn fit(h: HWND) {
             if let Some(k) = known.filter(|_| pulled) { uncover(h, size(&k), size(&r)); }
         }
     }
-    if !glass::line_around(h, r, glass::px(h, RADIUS), edge()) { return open(h); }
+    // some programs take the cut away again as they take their new size
+    if pulled { glass::line_rest(h); keep(h, &r); } else if !glass::line_around(h, r, glass::px(h, RADIUS), edge()) { return open(h); }
     now();
 }
 
@@ -167,15 +168,18 @@ fn cut_of(h: HWND, r: &RECT, w: &RECT) -> HRGN {
 /// Windows' frame goes away a moment after the cut, and a program may answer that with a region of its own: look again.
 pub(super) fn again() {
     let cut = CUTS.with_borrow(|c| c.iter().filter(|c| !c.plain && c.at.right > c.at.left).map(|c| (c.h as HWND, c.at)).collect::<Vec<_>>());
-    for (h, r) in cut {
-        unsafe {
-            let (mut w, has) = (RECT::default(), CreateRectRgn(0, 0, 0, 0));
-            GetWindowRect(h, &mut w);
-            let want = cut_of(h, &r, &w);
-            // the same one again would only make the program draw itself for nothing
-            if GetWindowRgn(h, has) != RGN_ERROR && EqualRgn(has, want) != 0 { DeleteObject(want); } else { SetWindowRgn(h, want, 1); }
-            DeleteObject(has);
-        }
+    for (h, r) in cut { keep(h, &r); }
+}
+
+/// The cut of `h`, which lies at `r`, once more if it is not there any more.
+fn keep(h: HWND, r: &RECT) {
+    unsafe {
+        let (mut w, has) = (RECT::default(), CreateRectRgn(0, 0, 0, 0));
+        GetWindowRect(h, &mut w);
+        let want = cut_of(h, r, &w);
+        // the same one again would only make the program draw itself for nothing
+        if GetWindowRgn(h, has) != RGN_ERROR && EqualRgn(has, want) != 0 { DeleteObject(want); } else { SetWindowRgn(h, want, 1); }
+        DeleteObject(has);
     }
 }
 

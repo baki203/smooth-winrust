@@ -56,6 +56,12 @@ pub(crate) fn grip_around(h: HWND, r: RECT, radius: i32) {
 }
 
 #[allow(unused_variables)]
+pub(crate) fn line_rest(h: HWND) {
+    #[cfg(feature = "glass")]
+    super::line::rest(h);
+}
+
+#[allow(unused_variables)]
 pub(crate) fn line_gone(h: HWND) {
     #[cfg(feature = "glass")]
     { super::line::gone(h); super::grip::lift(h); }
