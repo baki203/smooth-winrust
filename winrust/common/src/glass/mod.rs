@@ -67,6 +67,9 @@ mod sheet {
     pub(super) fn lay(_: HWND, _: Tone, _: f32) -> bool { false }
     pub(super) fn lift(_: HWND) {}
     pub(super) fn follow(_: HWND) {}
+    pub(super) fn hold(_: HWND) {}
+    pub(super) fn spread(_: HWND) {}
+    pub(super) fn release(_: HWND) {}
     pub(super) fn has(_: HWND) -> bool { false }
     pub(super) fn works() -> bool { false }
 }
