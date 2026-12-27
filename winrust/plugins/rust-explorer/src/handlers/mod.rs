@@ -39,7 +39,10 @@ fn ask_picture(dir: &Path, r: &mut Row, i: usize) {
     thumbq::THUMBS.push(thumbq::Ask { era: wm::LISTING.current(), row: i, path: crate::exact::row_path(dir, &r.name), make: false });
 }
 
-thread_local! { static RETRY: std::cell::RefCell<Option<(usize, String, String)>> = const { std::cell::RefCell::new(None) }; } // a rename refused for bad characters: (row, name it was for, typed text) to reopen the editor on (#683)
+/// A new name that was refused: the row and the name it was for, what was typed, and why it cannot be.
+#[derive(Clone)]
+struct Retry { row: usize, name: String, typed: String, why: String }
+thread_local! { static RETRY: std::cell::RefCell<Option<Retry>> = const { std::cell::RefCell::new(None) }; }
 
 pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         ui::set_dpi(GetDpiForWindow(h));
@@ -197,11 +200,15 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
 
 pub(super) fn bad_name_text() -> &'static str { t!("Имя файла не может содержать ни один из следующих символов:\n\\ / : * ? \" < > |", "A file name can't contain any of the following characters:\n\\ / : * ? \" < > |", ja: "ファイル名に次の文字を含めることはできません:\n\\ / : * ? \" < > |", pt: "Um nome de arquivo não pode conter nenhum dos seguintes caracteres:\n\\ / : * ? \" < > |", zh: "文件名不能包含以下任何字符:\n\\ / : * ? \" < > |", es: "Un nombre de archivo no puede contener ninguno de los siguientes caracteres:\n\\ / : * ? \" < > |", de: "Ein Dateiname darf keines der folgenden Zeichen enthalten:\n\\ / : * ? \" < > |", fr: "Un nom de fichier ne peut contenir aucun des caractères suivants :\n\\ / : * ? \" < > |", tr: "Dosya adı aşağıdaki karakterlerden hiçbirini içeremez:\n\\ / : * ? \" < > |", tw: "檔案名稱不能包含以下任何字元:\n\\ / : * ? \" < > |", uk: "Ім'я файлу не може містити жодного з таких символів:\n\\ / : * ? \" < > |") }
 
-/// A rename typed with bad characters was refused: say why (as Explorer does), then reopen the editor on the same row;
+fn name_taken_text(name: &str) -> String {
+    tf!("Имя «{}» уже занято.\nВыберите другое.", "\u{201C}{}\u{201D} already exists here.\nChoose another name.", ja: "「{}」は既に存在します。\n別の名前を指定してください。", pt: "\u{201C}{}\u{201D} já existe aqui.\nEscolha outro nome.", zh: "“{}”已存在。\n请换一个名称。", es: "«{}» ya existe aquí.\nElija otro nombre.", de: "„{}“ gibt es hier schon.\nBitte einen anderen Namen wählen.", fr: "« {} » existe déjà ici.\nChoisissez un autre nom.", tr: "\u{201C}{}\u{201D} burada zaten var.\nBaşka bir ad seçin.", tw: "「{}」已存在。\n請換一個名稱。", ko: "“{}”이(가) 이미 있습니다.\n다른 이름을 선택하세요.", uk: "«{}» тут уже є.\nВиберіть інше ім’я.", name)
+}
+
+/// A rename that was refused: say why (as Explorer does), then reopen the editor on the same row;
 /// LVN_BEGINLABELEDIT puts the typed text back and selects it (#683).
 pub(super) unsafe fn retry_rename(h: HWND) {
-    let Some((i, _, _)) = RETRY.with_borrow(|r| r.clone()) else { return };
-    warn(h, bad_name_text());
+    let Some(Retry { row: i, why, .. }) = RETRY.with_borrow(|r| r.clone()) else { return };
+    warn(h, &why);
     let list = ST.with_borrow(|st| st.list);
     SetFocus(list);
     put(list, LVM_EDITLABELW, i, 0); // LVN_BEGINLABELEDIT consumes RETRY and restores the text

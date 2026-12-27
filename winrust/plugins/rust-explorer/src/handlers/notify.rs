@@ -1,6 +1,6 @@
 //! rust-explorer: WM_NOTIFY dispatch and list context menus.
 
-use super::{EDITING, RETRY, ask_picture, look_soon, renamed, utf16_prefix_len};
+use super::{EDITING, RETRY, Retry, ask_picture, look_soon, name_taken_text, renamed, utf16_prefix_len};
 use crate::*;
 
 pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
@@ -35,7 +35,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                                 if labels.len() != n { labels.resize(n, String::new()); }
                                 if labels[i].is_empty() { labels[i] = ui::thumb_label(list, &shown_name(&r.name, false)); }
                                 labels[i].clone()
-                            }, 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.size == SIZE_UNKNOWN => String::new(), _ => size_text(r.size) } };
+                            }, 0 => shown_name(&r.name, desk()), 1 => shown_date(&date_text(r.time)), 2 => type_text(&r.name, r.dir), _ if r.size == SIZE_UNKNOWN => String::new(), _ => size_text(r.size) } };
                         let u: Vec<u16> = s.encode_utf16().take(utf16_prefix_len(&s, it.cchTextMax as usize - 1)).collect();
                         ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                         *it.pszText.add(u.len()) = 0;
@@ -177,10 +177,10 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         if desk() { ui::select_rename_stem(e, is_dir, &name); } // only the stem: no details-view alignment on the desktop (#682)
                         else { ui::begin_rename(list, e, i, is_dir, &name); }
                     }
-                    if let Some((at, for_name, typed)) = RETRY.with_borrow_mut(|r| r.take()) {
-                        if idx == Some(at) && orig.as_deref() == Some(for_name.as_str()) {
+                    if let Some(again) = RETRY.with_borrow_mut(|r| r.take()) {
+                        if idx == Some(again.row) && orig.as_deref() == Some(again.name.as_str()) {
                             // a refused rename reopening (#683): the typed text back in, selected to fix; posted so it lands after begin_rename's own label and selection
-                            let _ = wm::LABEL_FULL.post(e as isize, (w(&typed), usize::MAX)); // usize::MAX: select it all
+                            let _ = wm::LABEL_FULL.post(e as isize, (w(&again.typed), usize::MAX)); // usize::MAX: select it all
                         }
                     }
                 }
@@ -200,18 +200,25 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if !new.is_empty() && ui::has_invalid_name_chars(&new) {
                         // refused (#683): returning FALSE ends this editor, so retry_rename reopens it on the typed text with an explanation; separators alone would also move the item
                         if let Some((i, _, orig, _)) = row {
-                            RETRY.with_borrow_mut(|r| *r = Some((i, orig, new)));
+                            RETRY.with_borrow_mut(|r| *r = Some(Retry { row: i, name: orig, typed: new, why: bad_name_text().into() }));
                             PostMessageW(h, WM_RETRY, 0, 0);
                         }
                     } else if !new.is_empty() {
-                        if let Some((_, dir, old, is_dir)) = row {
+                        if let Some((i, dir, old, is_dir)) = row {
                             let from = dir.join(&old);
-                            let new = ui::keep_link_ext(&from, new);
                             let old_file = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            if new != old_file {
+                            let new = if new == old_file { new } else { ui::keep_link_ext(&from, exact::as_windows_keeps_it(&new).to_string()) };
+                            if new != old_file && !new.is_empty() && exact::name_taken(&from, &new) {
+                                let why = name_taken_text(&new);
+                                RETRY.with_borrow_mut(|r| *r = Some(Retry { row: i, name: old, typed: new, why }));
+                                PostMessageW(h, WM_RETRY, 0, 0);
+                            } else if new != old_file && !new.is_empty() {
                                 RENAMING.store(true, Relaxed);
                                 let (outcome, name) = desk::rename_file(h, &from, &new);
                                 RENAMING.store(false, Relaxed);
+                                if let sh::Outcome::Failed(e) = &outcome {
+                                    if exact::beyond_shell(&from) { warn(h, e); } // the shell reports its own failures, this one is ours
+                                }
                                 if matches!(outcome, sh::Outcome::Done) {
                                     record_rename(&from, name.as_deref());
                                     match name {
@@ -219,7 +226,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                                         // the desktop maps its saved cells by name: reload there; a folder window keeps the row in place, unless its folder was merged into another
                                         _ => _ = PostMessageW(h, WM_APP, 0, 0),
                                     }
-                                } // shell reports failures itself; cancelled does nothing
+                                }
                             }
                         }
                     }

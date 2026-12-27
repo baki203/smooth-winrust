@@ -90,6 +90,7 @@ pub(crate) enum Op {
     MicMute,
     Frames,  // the glass style on every program's window
     Corners, // round corners like the taskbar's on every program's window
+    Dialogs, // our file dialog in other programs
     Orient,
     Scale,
     Hdr,

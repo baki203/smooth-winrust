@@ -6,6 +6,15 @@ use crate::wm::WM_UI;
 
 // ---------- chrome window ----------
 
+/// What a click on element `k` asks of the window: WM_UI's action and tab.
+pub(crate) fn action(k: i32, middle: bool) -> (usize, isize) {
+    match k {
+        k if (CMD..CMD_END).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), SIDE => (26, 0), PLUS => (3, 0),
+        k if k >= CLOSE => (2, (k - CLOSE) as isize),
+        k => (if middle { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
+    }
+}
+
 pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     let layout_now = || {
@@ -67,6 +76,14 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 InvalidateRect(h, ptr::null(), 0);
             }
         }
+        // the wheel over the tabs scrolls them; elsewhere it stays the window's
+        WM_MOUSEWHEEL => {
+            let mut at = POINT { x, y };
+            ScreenToClient(h, &mut at);
+            if at.y < sc(tabs_h()) && scroll_tabs(&layout_now().tabs, if (wp >> 16) as i16 > 0 { -1 } else { 1 }) { InvalidateRect(h, ptr::null(), 0); return 0; }
+            return DefWindowProcW(h, m, wp, lp);
+        }
+        WM_SETFOCUS | WM_KILLFOCUS | WM_KEYDOWN if chrome_keys(h, m, wp) => {}
         WM_MOUSELEAVE => {
             hide_tip(h);
             HOT.set(NONE);
@@ -95,17 +112,14 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             }
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
+            if matches!(k, TABS_LEFT | TABS_RIGHT) { scroll_tabs(&l.tabs, if k == TABS_LEFT { -1 } else { 1 }); return 0; }
             // a tab pressed can be dragged along the bar, pulled out into a window of its own, or dropped on another explorer
             if m == WM_LBUTTONDOWN && (TAB..CLOSE).contains(&k) {
                 let from = (k - TAB) as usize;
                 TABDRAG.set(Some(TabDrag { from, x0: x, y0: y, x, moved: false, slot: from, outside: false, target: ptr::null_mut() }));
                 SetCapture(h);
             }
-            let (act, idx) = match k {
-                k if (CMD..CMD_END).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), SIDE => (26, 0), PLUS => (3, 0),
-                k if k >= CLOSE => (2, (k - CLOSE) as isize),
-                k => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
-            };
+            let (act, idx) = action(k, m == WM_MBUTTONDOWN);
             PostMessageW(GetParent(h), WM_UI, act, idx);
         }
         WM_LBUTTONUP => {

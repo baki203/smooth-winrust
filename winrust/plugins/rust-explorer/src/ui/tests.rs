@@ -53,34 +53,6 @@ mod column_tests {
     use super::*;
 
     #[test]
-    fn detail_columns_fit_their_content_and_name_takes_the_rest() {
-        // a wide list: the detail columns keep their wanted widths, Name gets the rest
-        assert_eq!(column_widths(900, [120, 80, 60], [100, 60, 50], 200), [640, 120, 80, 60]);
-        // a narrow list: the detail columns shrink toward their header widths, Name stays usable
-        let w = column_widths(420, [120, 80, 60], [100, 60, 50], 200);
-        assert_eq!(w[0], 200);
-        assert!(w[1] >= 100 && w[1] <= 120);
-        assert!(w[2] >= 60 && w[2] <= 80);
-        assert!(w[3] >= 50 && w[3] <= 60);
-        assert_eq!(w.iter().sum::<i32>(), 420, "the columns fit the list exactly");
-        // rounding up: both detail columns round up and would be one pixel too wide without settling
-        let w = column_widths(411, [101, 61, 50], [100, 60, 50], 200);
-        assert_eq!(w, [200, 100, 61, 50]);
-        assert_eq!(w.iter().sum::<i32>(), 411, "rounding never makes the columns wider than the list");
-        // narrower than Name plus the headers: Name keeps its minimum, the headers share the room left
-        let w = column_widths(300, [120, 80, 60], [100, 60, 50], 200);
-        assert_eq!(w, [200, 48, 29, 23]);
-        assert_eq!(w.iter().sum::<i32>(), 300);
-        // narrower than Name itself: Name takes the whole list
-        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 200);
-        assert_eq!(w, [150, 0, 0, 0]);
-        // room left for Name below its minimum: Name keeps that room, the headers share the rest
-        let w = column_widths(150, [120, 80, 60], [100, 60, 50], 100);
-        assert_eq!(w, [100, 24, 15, 11]);
-        assert_eq!(w.iter().sum::<i32>(), 150);
-    }
-
-    #[test]
     fn a_drag_stops_at_the_column_minimums_and_the_neighbours_follow() {
         let mins = [200, 130, 90, 70];
         // all detail columns are at their minimums: Name cannot grow
@@ -428,7 +400,7 @@ mod link_ext_tests {
 
 #[cfg(test)]
 mod friendly_date_tests {
-    use super::{Days, date_text, friendly_date, friendly_date_in};
+    use super::{Days, date_text, friendly_date, friendly_date_in, friendly_day_in};
     #[test]
     fn a_batch_names_today_and_yesterday_like_one_row_does() {
         let days = Days { today: "2026-12-24 10:15".into(), yest: "2026-12-23 10:15".into() };
@@ -444,5 +416,6 @@ mod friendly_date_tests {
         let old = 126_000_000_000_000_000; // a 2000s FILETIME
         assert_eq!(friendly_date(old), date_text(old));
         assert_eq!(friendly_date(0), "");
+        assert_eq!(["2026-12-24 09:48", "2026-12-23 21:50", "2026-12-22 21:50", ""].map(|s| friendly_day_in(s, &days)), ["Сегодня", "Вчера", "2026-12-22", ""]);
     }
 }

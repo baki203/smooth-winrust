@@ -1,5 +1,6 @@
 //! The "Power mode" row of the Power page: Windows' power mode, or why there is none to choose now.
 use crate::power;
+use std::{sync::Mutex, time::Instant};
 use winrust_common::power_mode::{self as mode, Mode};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,10 +27,30 @@ fn decide(in_force: Option<Option<Mode>>, supported: bool, saver: bool, personal
     }
 }
 
+/// Windows takes 130 ms to say which mode is in force, every time: a thread asks, and the page takes the last answer (at
+/// first the chosen mode, which is there at once).
+fn in_force() -> Option<Option<Mode>> {
+    let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if !k.asking && k.at.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+        k.asking = std::thread::Builder::new().spawn(|| {
+            let now = mode::in_force();
+            let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+            let new = k.mode != Some(now);
+            *k = Known { mode: Some(now), at: Some(Instant::now()), asking: false };
+            drop(k);
+            if new { crate::ping(); }
+        }).is_ok();
+    }
+    k.mode.unwrap_or_else(|| mode::chosen().map(Some))
+}
+
+struct Known { mode: Option<Option<Option<Mode>>>, at: Option<Instant>, asking: bool }
+static KNOWN: Mutex<Known> = Mutex::new(Known { mode: None, at: None, asking: false });
+
 fn state() -> State {
     // Windows 10 has the calls on a PC without a battery too, but no settings behind the modes there
     let supported = winrust_common::win11() || power::has_battery();
-    decide(mode::in_force(), supported, mode::battery_saver(), power::plan_personality())
+    decide(in_force(), supported, mode::battery_saver(), power::plan_personality())
 }
 
 fn name(m: Mode) -> &'static str {
@@ -62,7 +83,11 @@ pub fn choices() -> (Vec<String>, Option<usize>) {
 
 /// Applies entry `i` of `choices()`.
 pub fn choose(i: usize) -> bool {
-    Mode::ALL.get(i).is_some_and(|&m| choosable() && mode::set(m))
+    Mode::ALL.get(i).is_some_and(|&m| {
+        let done = choosable() && mode::set(m);
+        if done { KNOWN.lock().unwrap_or_else(|e| e.into_inner()).mode = Some(Some(Some(m))); }
+        done
+    })
 }
 
 #[cfg(test)]

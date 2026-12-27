@@ -58,9 +58,18 @@ impl File {
 pub(crate) fn set_permissions(p: &Path, perm: Permissions) -> io::Result<()> { std::fs::set_permissions(exact(p), perm) }
 pub(crate) fn is_dir(p: &Path) -> bool { metadata(p).is_ok_and(|m| m.is_dir()) }
 
+/// A typed name as Windows stores it: dots and spaces at the end are dropped.
+pub(crate) fn as_windows_keeps_it(name: &str) -> &str { name.trim_end_matches(['.', ' ']) }
+
+/// Whether `name` belongs to another item beside `from`. A folder may take the name of a folder: Windows asks and merges them.
+pub(crate) fn name_taken(from: &Path, name: &str) -> bool {
+    let to = from.with_file_name(name);
+    symlink_metadata(&to).is_ok_and(|there| !there.is_dir() || !is_dir(from)) && !crate::jobs::is_itself(from, &to)
+}
+
 /// Renames inside its folder what the shell cannot; never onto another file.
 pub(crate) fn rename_in_place(from: &Path, name: &str) -> io::Result<()> {
-    let name = name.trim_end_matches(['.', ' ']); // as the shell does: no new names of this kind
+    let name = as_windows_keeps_it(name); // as the shell does: no new names of this kind
     let mut parts = Path::new(name).components();
     if !matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name) { return Err(io::ErrorKind::InvalidInput.into()); }
     let to = from.with_file_name(name);

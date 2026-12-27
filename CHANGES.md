@@ -23,6 +23,14 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 - Notepad reads the text of a restored tab when it is shown. The tabs keep a readable width, turn with the wheel and are listed in a menu.
 - The photo viewer has a full screen without title and bars.
 - The Task Manager shows its first picture before the slow counters are asked.
+- Can show its own Save, Open and folder dialogs in other programs instead of the ones of Windows. Off by default; it asks before it replaces a file, and gives Windows' dialog back when something does not fit.
+- Draws the logos of the programs in the Task Manager in the glass style as well.
+- The file manager drops whole columns in a narrow window instead of cutting values, rolls its tabs, says why a folder cannot be opened, leads back from a search, and can be used by keyboard alone.
+- Notepad saves its tabs while you type without a pause, opens long files with umlauts in a fraction of the time, keeps mixed line ends, and has a context menu.
+- The calculator reads and writes numbers the way Windows is set to.
+- With round corners on, the windows of other programs can be resized right at the edge one sees, all around the curve. An invisible strip above the edge takes the button and hands it on.
+- The Task Manager counts the memory that belongs to a program alone, as Windows' own does.
+- Keeps the edge that stands still at its place while a glass window is resized.
 - Gives back the memory that idle parts of Windows' old shell hold.
 - Has the styles Lagoon and Sakura already, taken from WinRust's development version (commit `004cd38`).
 - Updates itself from this repository, with a signing key of its own. Bug reports go here, too.
@@ -32,6 +40,7 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 
 Based on [Smooth](https://github.com/fursonek/smooth) 0.5.0, commit `42bcc18a8b64`, by the Smooth contributors.
 
+- Answers programs like Discord whether notifications are welcome, and tells them about a click, so that they open the message itself.
 - Finds files through WinRust's search service, and through Windows Search where that is missing.
 - Shows and starts WinRust's programs instead of the ones of Windows.
 - Reserves the space of the bar itself when Explorer is not running.

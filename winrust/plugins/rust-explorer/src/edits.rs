@@ -78,6 +78,7 @@ pub(super) unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp:
             return 1;
         }
         let r = CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(LABEL_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp);
+        if !desk() && matches!(m, WM_PAINT | WM_SETFOCUS | WM_CHAR | WM_KEYDOWN | WM_MOUSEMOVE) { ui::cover_rename_edge(h); }
         if desk() && matches!(m, WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_PASTE | WM_CUT) { desk_alpha::request_render(ST.with_borrow(|st| st.list)); }
         r
     }

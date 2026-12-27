@@ -72,7 +72,7 @@ fn native_open() {
             });
             let t=Instant::now();
             tx.send(t).unwrap();
-            let result=open(owner,Some(&root),spec,false);
+            let result=open(owner,Some(&root),spec);
             let elapsed=t.elapsed();
             let (ready,listed)=test.join().unwrap().expect("dialog ready and filtered");
             assert_eq!(result,match i%4 {0=>Choice::Cancel,1=>Choice::Windows,_=>Choice::File(target.clone())});
@@ -95,5 +95,5 @@ fn native_open() {
 #[ignore="opens a window: only on a hidden desktop, with PICKER_LOOK naming a folder"]
 fn stays_open_for_a_picture() {
     let folder=env::var("PICKER_LOOK").expect("not on the user's desktop");
-    open(null_mut(),Some(folder.as_ref()),"Text (*.txt)|*.txt|All files|*.*|",false);
+    open(null_mut(),Some(folder.as_ref()),"Text (*.txt)|*.txt|All files|*.*|");
 }

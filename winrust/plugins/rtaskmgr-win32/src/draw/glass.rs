@@ -142,9 +142,15 @@ impl App {
                 let text = row.cells.get(ci).map(String::as_str).unwrap_or("");
                 let heat = row.heat.get(ci).copied().flatten();
                 if ci == 0 {
-                    let r = inner(0, cell);
+                    let mut r = inner(0, cell);
+                    r.l += step;
+                    if row.icon_path.is_some() || page == Page::Processes {
+                        let (sz, icon) = (g.px(20.0), row.icon_path.as_deref().and_then(|p| d.res.get(p)).map_or(0, |r| r.icon));
+                        g.icon(if icon != 0 { icon } else { d.res.generic_icon }, r.l, mid - sz / 2, sz);
+                        r.l += g.px(32.0);
+                    }
                     // a program without processes to open begins where the others do
-                    g.text(R::new(r.l + step, y, r.r, r.b), text, if row.depth == 0 { Font::Semibold } else { Font::Ui }, th.text);
+                    g.text(R::new(r.l, y, r.r, r.b), text, if row.depth == 0 { Font::Semibold } else { Font::Ui }, th.text);
                 } else if page == Page::Processes && ci == cols.len() - 1 && row.sev > 0 {
                     g.text(inner(ci, cell), text, Font::Ui, match row.sev { 3 => th.bad, 2 => th.warn, _ => th.dim });
                 } else if c.metric.is_some() {

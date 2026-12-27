@@ -241,7 +241,7 @@ pub(super) unsafe fn draw_list(mem: HDC, a: &App, t: &Theme, on_accent: u32, ite
                             text(mem, f_sm, ds, pill, t.dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                             left_end = pill.left - p(12);
                         } else {
-                            let parts = cur.parts();
+                            let parts = cur.shown();
                             let border = if conflict.is_some() { t.warn } else if cur != act.default() { t.accent } else { t.sep };
                             let mut x = rx;
                             for (pi, part) in parts.iter().rev().enumerate() {

@@ -1,20 +1,23 @@
 //! Where a window can be taken to change its size. Round corners leave little of a square one, so inside a band follows the
 //! arc, and outside, as Windows does it with its own frames, a strip beside the edge counts too: a window of its own below
-//! the program's one that has no picture at all and hands the button on.
+//! the program's one that has no picture at all and hands the button on. A program of another make knows nothing of the band,
+//! so there the strip lies above its window and covers the edge one sees as well.
 use super::{px, wide};
 use std::{cell::{Cell, RefCell}, ptr::{null, null_mut}};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_DIFF, SetWindowRgn};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Logical pixels: the strip outside, the band inside at a side and at a corner, how far a corner reaches along a side.
-const OUT: i32 = 8;
+const OUT: i32 = 14;
 const SIDE: i32 = 6;
 const BAND: i32 = 12;
 const LEG: i32 = 52;
+/// The band over the side of another program's window: its scroll bar may begin right there.
+const OVER: i32 = 4;
 
-struct Grip { over: isize, h: HWND, size: Cell<(i32, i32, i32)> }
+struct Grip { over: isize, h: HWND, size: Cell<(i32, i32, i32)>, above: Cell<bool> }
 
 impl Drop for Grip {
     fn drop(&mut self) { unsafe { DestroyWindow(self.h) }; }
@@ -25,6 +28,12 @@ thread_local!(static GRIPS: RefCell<Vec<Grip>> = const { RefCell::new(Vec::new()
 /// The part of the edge at `p` of a window of `w` x `h` with corners of `radius`, and how deep inside it `p` is (negative
 /// outside). None: too far inside. All in pixels, `at` turns logical ones into them.
 pub(super) fn zone(p: POINT, w: i32, h: i32, radius: i32, at: impl Fn(i32) -> i32) -> Option<(u32, i32)> {
+    let (part, deep, corner) = nearest(p, w, h, radius, &at);
+    (deep < at(if corner { BAND } else { SIDE })).then_some((part, deep))
+}
+
+/// As `zone`, however deep inside; and whether it is a corner.
+fn nearest(p: POINT, w: i32, h: i32, radius: i32, at: &impl Fn(i32) -> i32) -> (u32, i32, bool) {
     let (left, top) = (p.x < w - 1 - p.x, p.y < h - 1 - p.y);
     let (x, y) = (if left { p.x } else { w - 1 - p.x }, if top { p.y } else { h - 1 - p.y }); // from the nearest sides
     let deep = if x < radius && y < radius {
@@ -32,16 +41,43 @@ pub(super) fn zone(p: POINT, w: i32, h: i32, radius: i32, at: impl Fn(i32) -> i3
         (radius as f32 - (u * u + v * v).sqrt()).floor() as i32
     } else { x.min(y) };
     let corner = x < at(LEG) && y < at(LEG);
-    if deep >= at(if corner { BAND } else { SIDE }) { return None; }
-    Some((match (corner, left, top) {
+    (match (corner, left, top) {
         (true, true, true) => HTTOPLEFT,
         (true, false, true) => HTTOPRIGHT,
         (true, true, false) => HTBOTTOMLEFT,
         (true, false, false) => HTBOTTOMRIGHT,
         _ if x < y => if left { HTLEFT } else { HTRIGHT },
         _ => if top { HTTOP } else { HTBOTTOM },
-    }, deep))
+    }, deep, corner)
 }
+
+/// What a strip above a window of `w` x `h` covers, from `out` outside: `side` deep at the sides and `band` along the arcs.
+unsafe fn ring(w: i32, h: i32, radius: i32, out: i32, side: i32, band: i32) -> HRGN {
+    let flat = 1.0 - std::f32::consts::FRAC_1_SQRT_2; // from the square corner to the arc, for a radius of 1
+    let arc = (radius as f32 - (radius - band) as f32 * std::f32::consts::FRAC_1_SQRT_2 - side as f32).max(0.0) / flat;
+    let (d, inner) = ((radius + out) * 2, arc as i32 * 2);
+    unsafe {
+        let all = CreateRoundRectRgn(0, 0, w + out * 2 + 1, h + out * 2 + 1, d, d);
+        let hole = CreateRoundRectRgn(out + side, out + side, out + w - side + 1, out + h - side + 1, inner, inner);
+        CombineRgn(all, all, hole, RGN_DIFF);
+        DeleteObject(hole);
+        all
+    }
+}
+
+/// Behind which window something has to go to lie right above `h`; what `ours` knows is passed over.
+pub(super) fn right_above(h: HWND, ours: impl Fn(HWND) -> bool) -> HWND {
+    unsafe {
+        let top = |h: HWND| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        let mut above = GetWindow(h, GW_HWNDPREV);
+        while !above.is_null() && ours(above) { above = GetWindow(above, GW_HWNDPREV); }
+        // behind the last window that always stays in front only if the program's window is one of them
+        if above.is_null() || top(above) != top(h) { if top(h) { HWND_TOPMOST } else { HWND_TOP } } else { above }
+    }
+}
+
+/// `h` is the strip of some window.
+pub(super) fn is(h: HWND) -> bool { GRIPS.with(|g| g.try_borrow().is_ok_and(|g| g.iter().any(|g| g.h == h))) }
 
 /// Deeper than this the program's own controls and the buttons come first.
 pub(super) fn first(h: HWND) -> i32 { px(h, SIDE) }
@@ -55,10 +91,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_CLOSE => 0, // it goes with its window
             WM_NCHITTEST if !over.is_null() => {
-                let mut r = RECT::default();
-                GetWindowRect(over, &mut r);
-                let p = POINT { x: lp as i16 as i32 - r.left, y: (lp >> 16) as i16 as i32 - r.top };
-                zone(p, r.right - r.left, r.bottom - r.top, super::corner(over), |v| px(over, v)).map_or(HTNOWHERE, |z| z.0) as LRESULT
+                // measured by this strip itself: the frame of another program's window goes further than one sees
+                let (mut r, out) = (RECT::default(), px(over, OUT));
+                GetWindowRect(h, &mut r);
+                let (radius, above) = GRIPS.with(|g| g.try_borrow().ok().and_then(|g| g.iter().find(|g| g.h == h).map(|g| (g.size.get().2, g.above.get())))).unwrap_or((0, false));
+                let p = POINT { x: lp as i16 as i32 - r.left - out, y: (lp >> 16) as i16 as i32 - r.top - out };
+                let (w, ht, at) = (r.right - r.left - out * 2, r.bottom - r.top - out * 2, |v| px(over, v));
+                // above a window it is only where the edge is, by its region
+                if above { nearest(p, w, ht, radius, &at).0 as LRESULT } else { zone(p, w, ht, radius, at).map_or(HTNOWHERE, |z| z.0) as LRESULT }
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if !over.is_null() => {
                 SetForegroundWindow(over);
@@ -81,13 +121,18 @@ fn make(over: HWND) -> Option<Grip> {
         let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         if h.is_null() { return None; }
         SetWindowLongPtrW(h, GWLP_USERDATA, over as isize);
-        Some(Grip { over: over as isize, h, size: Cell::new((0, 0, 0)) })
+        Some(Grip { over: over as isize, h, size: Cell::new((0, 0, 0)), above: Cell::new(false) })
     }
 }
 
 /// The window `h` lies at `r` (screen pixels) now, with corners of `radius`: its strip goes along, or away while the size
 /// cannot be changed there.
-pub(super) fn follow(h: HWND, r: &RECT, radius: i32) {
+pub(super) fn follow(h: HWND, r: &RECT, radius: i32) { lay(h, r, radius, None) }
+
+/// The same for a window of another program: the strip goes right behind `behind`, above that window.
+pub(super) fn over(h: HWND, r: &RECT, radius: i32, behind: HWND) { lay(h, r, radius, Some(behind)) }
+
+fn lay(h: HWND, r: &RECT, radius: i32, behind: Option<HWND>) {
     // a program of another make (`bare`) may have no frame at all and size itself: its box to maximize tells it can
     let can = WS_THICKFRAME | if unsafe { GetPropW(h, wide(super::MARK).as_ptr()) } as usize >= super::RAW { WS_MAXIMIZEBOX } else { 0 };
     let wanted = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32 & can != 0 && super::floats(h);
@@ -99,11 +144,13 @@ pub(super) fn follow(h: HWND, r: &RECT, radius: i32) {
         let out = px(h, OUT);
         let size @ (w, ht, _) = (r.right - r.left + out * 2, r.bottom - r.top + out * 2, radius);
         unsafe {
-            if g.size.replace(size) != size {
+            // both are asked, not just the first that differs
+            if (g.size.replace(size) != size) | (g.above.replace(behind.is_some()) != behind.is_some()) {
                 let d = (radius + out) * 2;
-                SetWindowRgn(g.h, CreateRoundRectRgn(0, 0, w + 1, ht + 1, d, d), 0); // Windows keeps the region
+                let rgn = if behind.is_some() { ring(w - out * 2, ht - out * 2, radius, out, px(h, OVER), px(h, BAND)) } else { CreateRoundRectRgn(0, 0, w + 1, ht + 1, d, d) };
+                SetWindowRgn(g.h, rgn, 0); // Windows keeps the region
             }
-            SetWindowPos(g.h, h, r.left - out, r.top - out, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            SetWindowPos(g.h, behind.unwrap_or(h), r.left - out, r.top - out, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         }
     });
 }
@@ -127,8 +174,8 @@ mod tests {
     #[test]
     fn the_edge_can_be_taken_all_around_inside_and_outside() {
         let at = |x, y| zone(POINT { x, y }, 1000, 600, 28, |v| v).map(|z| z.0);
-        // the four sides, inside and up to eight pixels outside
-        for (x, y, part) in [(500, 3, HTTOP), (500, -8, HTTOP), (500, 597, HTBOTTOM), (500, 607, HTBOTTOM), (3, 300, HTLEFT), (-8, 300, HTLEFT), (997, 300, HTRIGHT), (1007, 300, HTRIGHT)] { assert_eq!(at(x, y), Some(part), "{x} {y}"); }
+        // the four sides, inside and up to fourteen pixels outside
+        for (x, y, part) in [(500, 3, HTTOP), (500, -14, HTTOP), (500, 597, HTBOTTOM), (500, 613, HTBOTTOM), (3, 300, HTLEFT), (-14, 300, HTLEFT), (997, 300, HTRIGHT), (1013, 300, HTRIGHT)] { assert_eq!(at(x, y), Some(part), "{x} {y}"); }
         // the corners: on the arc, in what is cut off, along the sides and outside
         for (x, y) in [(8, 8), (0, 0), (15, 15), (50, 3), (3, 50), (40, 11), (-5, 20), (20, -5)] {
             assert_eq!(at(x, y), Some(HTTOPLEFT), "{x} {y}");
@@ -137,6 +184,27 @@ mod tests {
             assert_eq!(at(999 - x, 599 - y), Some(HTBOTTOMRIGHT));
         }
         for (x, y) in [(500, 300), (500, 6), (20, 20), (60, 8), (8, 60)] { assert_eq!(at(x, y), None, "{x} {y}"); }
+    }
+
+    #[test]
+    fn above_another_window_the_strip_covers_the_edge_one_sees() {
+        use windows_sys::Win32::Graphics::Gdi::PtInRegion;
+        for radius in [28, 8] {
+            let rgn = unsafe { ring(1000, 600, radius, 14, OVER, BAND) };
+            let has = |x: i32, y: i32| unsafe { PtInRegion(rgn, x + 14, y + 14) } != 0;
+            // on the sides and just outside of them, but not on what the program shows
+            for (x, y) in [(500, 0), (500, 3), (500, -12), (0, 300), (3, 300), (-12, 300), (999, 300), (996, 300), (500, 599), (1011, 300)] { assert!(has(x, y), "{radius}: {x} {y}"); }
+            for (x, y) in [(500, 5), (994, 300), (500, 594), (24, 24), (60, 8), (500, 300)] { assert!(!has(x, y), "{radius}: {x} {y}"); }
+            // around the arc in each corner, from the square corner to well inside of what one sees
+            let arc = (radius as f32 * (1.0 - std::f32::consts::FRAC_1_SQRT_2)) as i32;
+            for d in [0, arc, arc + 3, arc + 6] {
+                for (x, y, part) in [(d, d, HTTOPLEFT), (999 - d, d, HTTOPRIGHT), (d, 599 - d, HTBOTTOMLEFT), (999 - d, 599 - d, HTBOTTOMRIGHT)] {
+                    assert!(has(x, y), "{radius}: {x} {y}");
+                    assert_eq!(nearest(POINT { x, y }, 1000, 600, radius, &|v| v).0, part);
+                }
+            }
+            unsafe { DeleteObject(rgn) };
+        }
     }
 
     #[test]
@@ -151,7 +219,7 @@ mod tests {
             let size = RECT { left: -30_000, top: -30_000, right: -29_600, bottom: -29_700 };
             follow(a, &size, 28);
             follow(b, &r, 28);
-            assert_eq!(GRIPS.with_borrow(|g| g.iter().map(|g| (g.over, g.size.get())).collect::<Vec<_>>()), [(a as isize, (416, 316, 28))]);
+            assert_eq!(GRIPS.with_borrow(|g| g.iter().map(|g| (g.over, g.size.get())).collect::<Vec<_>>()), [(a as isize, (428, 328, 28))]);
             let grip = GRIPS.with_borrow(|g| g[0].h);
             assert_eq!(GetWindowLongW(grip, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
             lift(a);

@@ -86,7 +86,9 @@ pub fn field(e: HWND, r: RECT) {
     unsafe { winrust_common::glass::ground(e, winrust_common::style::pal().hover) };
     let many = unsafe { GetWindowLongW(e, GWL_STYLE) } & ES_MULTILINE != 0;
     let (dx, dy) = (px(16), if many { px(16) } else { ((r.bottom - r.top - line_height(e)) / 2).max(0) });
-    unsafe { MoveWindow(e, r.left + dx, r.top + dy, (r.right - r.left - if many { dx + px(8) } else { dx * 2 }).max(0), (r.bottom - r.top - dy * 2).max(0), 1) };
+    let (left, top) = (r.left + dx, r.top + dy);
+    move_to(e, RECT { left, top, right: left + (r.right - r.left - if many { dx + px(8) } else { dx * 2 }).max(0), bottom: top + (r.bottom - r.top - dy * 2).max(0) });
+    unsafe { InvalidateRect(parent, &r, 1) };
 }
 
 fn line_height(e: HWND) -> i32 {

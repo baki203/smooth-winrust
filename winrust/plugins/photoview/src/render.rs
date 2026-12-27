@@ -182,9 +182,12 @@ unsafe fn picture(hwnd: HWND, dc: HDC) {
             if let Some((z, x, y)) = view(a, cw as f64, ch as f64) {
                 let Some(i) = a.img.clone() else { return };
                 if frosted {
+                    // `opaque` wants the window's own coordinates, and compares them with what may be painted in the same ones
                     let down = winrust_common::glass::frame::shift(hwnd);
                     let r = RECT { left: x.max(0.0) as i32, top: y.max(0.0) as i32 + down, right: (x + i.w as f64 * z).ceil().min(cw as f64) as i32, bottom: (y + i.h as f64 * z).ceil().min(ch as f64) as i32 + down };
+                    OffsetViewportOrgEx(dc, 0, -down, null_mut());
                     winrust_common::glass::opaque(dc, r);
+                    OffsetViewportOrgEx(dc, 0, down, null_mut());
                 }
                 if filtered(a, z) {
                     let Some((key, r, is_full)) = wanted_scale(a, cw, ch) else { return };
@@ -231,7 +234,12 @@ unsafe fn picture(hwnd: HWND, dc: HDC) {
                 SetTextColor(mem, if frosted { winrust_common::style::pal().dim } else { 0x93_8e_8e });
                 let mut r = rc;
                 let t = wide(if a.files.is_empty() { winrust_common::t!("Откройте фото этой программой или перетащите его сюда", "Open a picture with this program, or drop one here", ja: "このプログラムで画像を開くか、ここにドロップしてください", pt: "Abra uma imagem com este programa ou solte uma aqui", zh: "用它打开一张图片，或把图片拖到这里", es: "Abre una imagen con este programa o suéltala aquí", de: "Öffnen Sie ein Bild mit diesem Programm oder ziehen Sie eines hierher", fr: "Ouvrez une image avec ce programme ou déposez-la ici", tr: "Bu programla bir resim aç veya buraya sürükle", tw: "使用此程式開啟圖片，或將圖片拖曳至此", uk: "Відкрийте фото цією програмою або перетягніть його сюди") } else { &a.note });
-                DrawTextW(mem, t.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                const LINES: u32 = DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX; // a long path breaks anywhere
+                let pad = 24 * a.dpi / 96;
+                (r.left, r.right) = (pad, (cw - pad).max(pad + 1));
+                let tall = DrawTextW(mem, t.as_ptr(), -1, &mut r, LINES | DT_CALCRECT);
+                r = RECT { left: pad, right: (cw - pad).max(pad + 1), top: ((ch - tall) / 2).max(0), bottom: ch };
+                DrawTextW(mem, t.as_ptr(), -1, &mut r, LINES);
                 SelectObject(mem, old); // the DC is kept, the font changes with the DPI
             }
         });

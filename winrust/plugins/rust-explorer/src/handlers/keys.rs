@@ -75,6 +75,10 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
         jobs::cancel();
         return true;
     }
+    if vk == 0x1B && mods == 0 && !desk() && ui::searching() {
+        leave_search(h);
+        return true;
+    }
     let (list, dir, paths) = selected();
     // Enter / Space / Left / Right on a date heading folds or unfolds its group
     let focus_hdr = ST.with_borrow(|st| {

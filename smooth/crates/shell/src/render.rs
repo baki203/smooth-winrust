@@ -10,7 +10,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [pl|de] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -35,14 +35,20 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        smooth_core::i18n::set(if has("pl") {
+            Tongue::Polish
+        } else if has("de") {
+            Tongue::German
+        } else {
+            Tongue::English
+        });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !["light", "pl", "de"].contains(&a.as_str()) && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -151,6 +157,38 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
+        "card" | "cards" | "cards-long" | "corner" => {
+            let mut put = |app: &str, aumid: &str, title: &str, body: &str, ago: i64| {
+                let n = os::notify::Note { id: 0, app: app.into(), aumid: aumid.into(), title: title.into(), body: body.into(), at: os::util::now() - ago, face: None, link: None };
+                st.cards.add(n, Instant::now(), Duration::from_secs(60));
+            };
+            match name {
+                "card" => put("Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 0),
+                "cards" | "corner" => {
+                    put("Backup", "Notes", "Done", "", 300);
+                    put("Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 120);
+                    for t in ["Hi!", "Are we still on for tomorrow? I can bring the prints, and the frames too", "👍🎉 Bis später, schöne Grüße"] {
+                        put("Chat", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Olek Kowal (#garden)", t, 0);
+                    }
+                }
+                _ => {
+                    let long = "Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen";
+                    put("Notes", "Notes", "1", "", 0);
+                    put("Notes", "Notes", "2", "", 0);
+                    put("", "Nobody.Knows.This.One", "", "", 90);
+                    put(long, r"C:\Nowhere\gone.exe", &long.repeat(2), &long.repeat(6), 4000);
+                    let text = "The harbour office opens at eight. Bring the blue folder and both sets of keys, and ask for the tide table at the desk. The boat leaves from the second pier, and it does not wait for anybody who is late.\nSee you there!";
+                    put("Mail", "MSEdge", "A subject that goes on for longer than there is room for it on a single line", text, 0);
+                }
+            }
+            // The pointer is on the newest one.
+            st.card = st.cards.list.first().map(|c| c.key).filter(|_| name == "cards-long");
+            if name == "corner" {
+                st.cfg.bar.edge = smooth_core::config::Edge::Top;
+            }
+            let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1079.0 };
+            return Some(layout::cards(st, &Gfx::fonts().ok()?, ctx, []).into_iter().map(|c| c.0).collect());
+        }
         "quick" => What::Quick(Quick::Main),
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
@@ -443,11 +481,17 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    // A wide screen as it is: the bar at the top, and the cards in their corner.
+    let corner = matches!(list.first(), Some(What::Card(_))) && st.cfg.bar.edge == smooth_core::config::Edge::Top;
     let (w, h) = match list.first() {
+        _ if corner => {
+            (ctx.w, ctx.h) = (3440.0, 1439.0);
+            (ctx.w, 440.0)
+        }
         None => (1920.0, 130.0),
         Some(x) => {
-            let s = views::size(st, sh, ctx, x);
-            (s.0 + 80.0, s.1 + 80.0)
+            let all: Vec<_> = list.iter().map(|w| views::size(st, sh, ctx, w)).collect();
+            (views::size(st, sh, ctx, x).0 + 80.0, all.iter().map(|s| s.1 + layout::GAP).sum::<f32>() - layout::GAP + 80.0)
         }
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
@@ -457,6 +501,14 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
         }
         match list.first() {
+            _ if corner => {
+                let bar = layout::islands(st, sh, &mut ctx, None);
+                let cards = layout::cards(st, sh, ctx, bar.iter().map(|b| b.1));
+                for (what, r) in bar.into_iter().map(|(i, r)| (What::Island(i), r)).chain(cards) {
+                    glass(p, st, r, views::radius(&what, r.h));
+                    view(p, st, ctx, &what, r);
+                }
+            }
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
                 for (i, r) in all {
@@ -466,10 +518,15 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                     view(p, st, ctx, &what, r);
                 }
             }
-            Some(x) => {
-                let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
-                view(p, st, ctx, x, r);
+            Some(_) => {
+                let mut y = 40.0;
+                for x in list {
+                    let s = views::size(st, sh, ctx, x);
+                    let r = rect(w - 40.0 - s.0, y, s.0, s.1);
+                    y += s.1 + layout::GAP;
+                    glass(p, st, r, views::radius(x, r.h));
+                    view(p, st, ctx, x, r);
+                }
             }
         }
     })?;
@@ -484,7 +541,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false, accent: None });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();

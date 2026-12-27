@@ -148,10 +148,11 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
     for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
-        let w = ui.p.measure(key, 11.0, 600) + 12.0;
+        let key = smooth_core::i18n::keys(key);
+        let w = ui.p.measure(&key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
+        ui.center(&key, k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
         let w = ui.p.measure(what, 11.5, 400) + 18.0;
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);

@@ -109,6 +109,11 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_ERASEBKGND => 1,
+            WM_GETMINMAXINFO => {
+                let dpi = GetDpiForSystem() as i32;
+                (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 360 * dpi / 96, y: 280 * dpi / 96 }; // the buttons fit
+                0
+            }
             WM_SIZE => {
                 InvalidateRect(hwnd, null(), 0);
                 title(hwnd); // a fitted picture changes its zoom with the window

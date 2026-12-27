@@ -156,8 +156,8 @@ pub(crate) fn sound_rows() -> Vec<Row> {
 
 pub(crate) fn power_rows() -> Vec<Row> { power_rows_for(power_mode::choosable()) }
 
-/// `choosable`: whether a power mode can be chosen. Asking Windows for the first time takes 130 ms, half the start of the
-/// program, so the list made at the start does not ask: the page is read again when it opens.
+/// `choosable`: whether a power mode can be chosen. The list made at the start does not ask, the page is read again when it
+/// opens.
 pub(super) fn power_rows_for(choosable: bool) -> Vec<Row> {
     let head = |s: &str| Row::Header(s.into());
     [

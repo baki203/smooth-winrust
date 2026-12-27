@@ -14,9 +14,12 @@ mod thumb_rename;
 mod list_draw;
 mod groups;
 mod columns;
+mod colfit;
 mod marquee;
 mod list_proc;
 mod layout;
+mod tabstrip;
+mod keyfocus;
 mod paint;
 mod status;
 mod tips;
@@ -29,19 +32,22 @@ mod nav_paint;
 mod tests;
 
 pub use frame::{dark_mode, dark_title, restyle, style_browser_list, style_list};
-pub use thumb_rename::{DETAILS_ROW_H, ROW_H, begin_rename, clamp_rename_pos, end_rename, row_height};
+pub use thumb_rename::{DETAILS_ROW_H, ROW_H, begin_rename, clamp_rename_pos, cover_rename_edge, end_rename, row_height};
 pub(crate) use thumb_rename::*;
 pub use list_draw::{list_draw};
 pub(crate) use list_draw::*;
 pub(crate) use groups::*;
 pub use columns::{drive_columns, fit_browser_columns, fit_columns, folder_size_fits, measure_columns, resize_column};
 pub(crate) use columns::*;
+pub(crate) use colfit::*;
 pub use marquee::{forward_margin_press, over_list_area};
 pub(crate) use marquee::*;
 pub use list_proc::{row_hot};
 pub(crate) use list_proc::*;
 pub use layout::{clear_remote_tab_drag, new_menu_anchor, place_edit, remote_tab_drag, tab_at, view_menu_anchor};
 pub(crate) use layout::*;
+pub(crate) use tabstrip::*;
+pub(crate) use keyfocus::*;
 pub use paint::{gdiplus_start};
 pub(crate) use paint::*;
 pub use status::{draw_status, status_dirty};
@@ -57,7 +63,7 @@ pub(crate) use drives::*;
 pub use nav_layout::{layout_children};
 pub(crate) use nav_layout::*;
 pub(crate) use nav_paint::*;
-pub(crate) use chrome::proc;
+pub(crate) use chrome::{action, proc};
 
 // The colours come from the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
 pub use winrust_common::style::{pal, ui_face};
@@ -70,6 +76,11 @@ pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 88;
 pub const STATUS_H: i32 = 26;
+/// The window gets no smaller than this (logical pixels): below, buttons and columns would lie on top of each other.
+pub(crate) const LEAST_W: i32 = 480;
+const LEAST_H: i32 = 320;
+/// WM_GETMINMAXINFO
+pub(crate) unsafe fn least_size(lp: LPARAM) { (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: sc(LEAST_W), y: sc(LEAST_H) }; }
 pub(crate) const LIST_MARGIN: i32 = 32; // before Name and after Size, inside the scrollbar
 
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
@@ -90,6 +101,8 @@ pub(crate) const SIDE: i32 = 16; // the details pane on / off
 pub(crate) const CMD: i32 = 30; // + 0..7: cut, copy, paste, rename, delete (Windows 11 command buttons), PowerShell, PowerShell as administrator
 pub(crate) const CMD_GLYPHS: [&str; 7] = ["\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}", "\u{E756}", "\u{E7EF}"];
 pub(crate) const CMD_END: i32 = CMD + CMD_GLYPHS.len() as i32;
+pub(crate) const TABS_LEFT: i32 = 17; // the arrows of a tab strip that scrolls
+pub(crate) const TABS_RIGHT: i32 = 18;
 pub(crate) const TAB: i32 = 100; // + index
 pub(crate) const CLOSE: i32 = 200; // + index
 pub(crate) const CRUMB: i32 = 400; // + index: a part of the path in the address pill

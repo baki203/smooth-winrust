@@ -61,6 +61,20 @@ pub fn face(xml: &str) -> Option<Face> {
     None
 }
 
+/// What the program that sent it wants to hear when it is clicked. Electron takes its own notifications back by their tag
+/// (`tag`), also when a program wrote the text itself and left `launch` out.
+pub fn answer(xml: &str, tag: &str, electron: bool) -> String {
+    let own = xml.find("<toast").and_then(|i| {
+        let rest = &xml[i + 6..];
+        attr(&rest[..end_of_tag(rest)?], "launch")
+    });
+    match own.filter(|l| !l.is_empty()) {
+        Some(l) => l,
+        None if electron && !tag.is_empty() => format!("type=click&tag={tag}"),
+        None => String::new(),
+    }
+}
+
 /// Where a click on it leads, if that is an address anybody can open. Everything else in `launch` is
 /// for the program that sent it.
 pub fn link(xml: &str) -> Option<String> {
@@ -146,6 +160,14 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn whoever_sent_it_hears_what_was_clicked() {
+        assert_eq!(answer(r#"<toast launch="type=click&amp;tag=12"><visual/></toast>"#, "x", true), "type=click&tag=12");
+        assert_eq!(answer("<toast><visual/></toast>", "0f-1", true), "type=click&tag=0f-1");
+        assert_eq!(answer("<toast><visual/></toast>", "", true), "");
+        assert_eq!(answer("<toast launch=''><visual/></toast>", "0f-1", false), "", "only Electron knows that wording");
+        assert_eq!(answer("nothing", "1", false), "");
+    }
     #[test]
     fn reads_the_words() {
         let xml = &r#"<toast launch="a>b"><visual><binding template="ToastGeneric"><text hint-maxLines="1"> Ola &amp; Jan </text><text/><text></text>

@@ -72,6 +72,7 @@ impl Data {
         static WINDIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let windir = WINDIR.get_or_init(|| std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()));
         let lang = lang!();
+        let own = sys::private_sets();
         for p in src.sys.processes().values() {
             let pid = p.pid().as_u32();
             let exe = p.exe().map(|e| e.display().to_string()).filter(|e| !e.is_empty());
@@ -92,7 +93,7 @@ impl Data {
                 exe,
                 cpu: cur.get(&pid).copied().unwrap_or(0.0),
                 avg: self.ema.get(&pid).copied().unwrap_or(0.0),
-                mem: p.memory(),
+                mem: own.get(&pid).copied().unwrap_or_else(|| p.memory()),
                 commit: p.virtual_memory(), // sysinfo reads PrivateUsage there on Windows
                 disk: if first { 0.0 } else { (d.read_bytes + d.written_bytes) as f64 / dt },
                 net: self.net.get(&pid).copied().unwrap_or(0.0),

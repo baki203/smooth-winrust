@@ -11,9 +11,9 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, NotesAt, Seat, Theme};
 use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -41,6 +41,8 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    /// The time of a card is up.
+    Cards,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -63,6 +65,8 @@ pub enum Tick {
     Hop,
     Switcher,
     Apps,
+    /// Ask again for pictures that got lost.
+    Icons,
     Files,
     Towns,
     Rescan,
@@ -98,6 +102,9 @@ struct TrayMenu {
 
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
+/// How often something is asked for before it counts as impossible, and how long to wait in between, in milliseconds.
+const TRIES: u32 = 4;
+const AGAIN: u64 = 15_000;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
 /// Seconds without a key or the mouse after which a new version is put in place.
@@ -133,6 +140,7 @@ pub struct Services {
     pub notes: util::Worker<notify::Cmd>,
     pub light: util::Worker<power::Cmd>,
     pub stats: util::Worker<Option<bool>>,
+    pub power: util::Worker<(u64, jobs::Power)>,
     pub clips: util::Worker<()>,
 }
 
@@ -199,6 +207,8 @@ pub struct App {
     visible: bool,
     listening: bool,
     used: (String, i64),
+    /// Where the pointer was when the first of the cards came.
+    card_from: (i32, i32),
     /// The last notification shown, and when.
     said: (String, Instant),
     /// How many times in a row the screens could not be set up.
@@ -222,6 +232,8 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
+    /// Pictures whose question got lost, and how many times that has happened.
+    lost: HashMap<String, u32>,
     /// About updates, from one run to the next.
     memory: Memory,
     /// The pins the order of the apps was made for.
@@ -259,6 +271,7 @@ impl App {
             notes: notify::start(link.post(Msg::Notes), jobs::sender_name(&link)),
             light: power::brightness(link.post(Msg::Screens)),
             stats: jobs::stats(&link),
+            power: jobs::powers(&link),
             clips: jobs::clips(&link),
         };
         let mut a = App {
@@ -300,6 +313,7 @@ impl App {
             visible: true,
             listening: false,
             used: (String::new(), util::now()),
+            card_from: (0, 0),
             said: (String::new(), Instant::now()),
             failed: 0,
             worn: true,
@@ -314,6 +328,7 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
+            lost: HashMap::new(),
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
@@ -329,7 +344,9 @@ impl App {
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
         a.wallpaper();
+        a.banners();
         a.power();
+        jobs::power(&a.to.power, jobs::Power::Look);
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
@@ -529,6 +546,11 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
+        // Nobody sees them while the screen is off or locked.
+        self.cancel(Tick::Cards);
+        if let Some(t) = self.st.cards.next().filter(|_| self.visible) {
+            self.at(Tick::Cards, t);
+        }
         let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
         if dance != self.listening {
             self.listening = dance;
@@ -580,6 +602,16 @@ impl App {
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
             }
+            Tick::Cards => {
+                // A pointer that was there before the card is not on it on purpose.
+                let pointed = self.st.card.is_some_and(|k| self.st.cards.get(k).is_some()) && self.pointer() != self.card_from;
+                let stay = self.stay();
+                if self.st.cards.tick(Instant::now(), pointed, util::idle(), stay) {
+                    self.dirty |= topic::NOTES;
+                } else if let Some(t) = self.st.cards.next() {
+                    self.at(Tick::Cards, t);
+                }
+            }
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
@@ -621,6 +653,11 @@ impl App {
                 if let Some(ms) = self.apps_again.pop() {
                     self.after(Tick::Apps, ms);
                 }
+            }
+            Tick::Icons => {
+                // Only those that can be seen are asked for again.
+                self.st.icons.borrow_mut().retain(|k, i| i.is_some() || !self.lost.get(k).is_some_and(|n| *n < TRIES));
+                self.dirty |= topic::ICONS;
             }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
@@ -771,6 +808,8 @@ impl App {
                 self.visible = on;
                 if on {
                     keys::renew();
+                    let stay = self.stay();
+                    self.st.cards.renew(Instant::now(), stay);
                 }
                 self.dirty |= topic::CLOCK;
             }
@@ -990,10 +1029,27 @@ impl App {
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
+                self.lost.remove(&k);
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
+            Msg::Lost(k) => {
+                let list = k == jobs::LIST;
+                let n = self.lost.entry(k).or_default();
+                *n += 1;
+                if *n < TRIES {
+                    self.after(if list { Tick::Apps } else { Tick::Icons }, AGAIN);
+                }
+            }
+            Msg::Power(mode, plans) => {
+                if (st.mode, &st.plans) != (mode, &plans) {
+                    (st.mode, st.plans) = (mode, plans);
+                    self.dirty |= topic::POWER;
+                }
+            }
+            Msg::Ready(id, clip, paste) => self.ready(id, clip, paste),
             Msg::Apps(v) => {
+                self.lost.remove(jobs::LIST);
                 if st.apps == v {
                     return;
                 }
@@ -1141,10 +1197,11 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::set(match cfg.general.language {
+            Lang::Auto => sys.tongue,
+            Lang::En => Tongue::English,
+            Lang::Pl => Tongue::Polish,
+            Lang::De => Tongue::German,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1200,7 +1257,7 @@ impl App {
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
         for m in self.monitors() {
-            self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
+            self.screens.push(Overlay::new(&self.gfx, &self.st, m)?);
         }
         for s in &self.screens {
             crate::drop::accept(s.input);
@@ -1224,7 +1281,7 @@ impl App {
     fn rebuild(&mut self) {
         let same = {
             let now = self.monitors();
-            now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
+            now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.whole)
         };
         if same {
             if self.gfx.recover() {
@@ -1375,6 +1432,10 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
+        // The last window in the preview has gone, and an empty one is no use.
+        if self.shown.panel.as_ref().is_some_and(|p| self.st.nothing_to_preview(&p.what)) {
+            self.close(false);
+        }
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
@@ -1427,6 +1488,11 @@ impl App {
             }
         }
         self.covered = covered;
+        tray::FULL.store(!self.room_for_cards(), Relaxed);
+        if !self.st.cards.list.is_empty() && !self.room_for_cards() {
+            self.st.cards = Default::default();
+            self.dirty |= topic::NOTES;
+        }
         self.aside();
     }
     /// Show as much of the bar on each screen as is wanted there.
@@ -1446,6 +1512,7 @@ impl App {
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
+            let cards = id == self.st.main && !self.st.cards.list.is_empty();
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
@@ -1454,7 +1521,7 @@ impl App {
                 away,
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                middle: panel == Some(true) || cargo || cards || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
             if s.side != side {
@@ -1624,8 +1691,7 @@ impl App {
                 self.st.now = util::local_now();
             }
             What::Quick(q) => {
-                self.st.mode = power::mode();
-                self.st.plans = power::plans();
+                jobs::power(&self.to.power, jobs::Power::Look);
                 self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
@@ -1730,6 +1796,7 @@ impl App {
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }
+                self.st.cards.known(&self.st.notes);
             }
         }
         self.dirty |= topic::NOTES;
@@ -1751,20 +1818,54 @@ impl App {
         if self.st.cfg.alerts.agents != Agents::Off && self.st.t3().is_some_and(|a| a.id == self.st.sender(&n)) {
             return;
         }
-        let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
+        let corner = self.st.cfg.alerts.place == NotesAt::Corner;
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
-                return;
+                // The pill has the code, and the card says who has written.
+                if !corner {
+                    return;
+                }
             }
         }
-        if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
-            self.dirty |= topic::NOTES;
+        if !self.st.cfg.alerts.in_pill || self.quiet() {
+            return;
         }
+        if corner {
+            return self.card(n);
+        }
+        self.st.toast = Some(Toast { note: n, until: Instant::now() + self.stay(), to: To::Sender });
+        self.dirty |= topic::NOTES;
+    }
+    /// How long a notification is shown.
+    fn stay(&self) -> Duration {
+        Duration::from_secs(self.st.cfg.alerts.seconds as u64)
+    }
+    /// While we show them Windows does not, or everybody would see everything twice.
+    fn banners(&self) {
+        if !self.run.trial && !self.run.hands_off {
+            self.to.notes.send(notify::Cmd::Ours(self.st.cfg.alerts.in_pill));
+        }
+    }
+    /// Over a game or a film there is only the list.
+    fn room_for_cards(&self) -> bool {
+        !self.game && !self.covered.contains(&self.st.main)
+    }
+    fn card(&mut self, n: notify::Note) {
+        // Something may have gone full screen since the last look.
+        self.look_around();
+        if !self.room_for_cards() {
+            return;
+        }
+        if self.st.cards.list.is_empty() {
+            self.card_from = self.pointer();
+        }
+        crate::uia::announce(self, &format!("{} {} {}", n.app, n.title, n.body));
+        self.st.cards.add(n, Instant::now(), self.stay());
+        self.dirty |= topic::NOTES;
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
@@ -2054,6 +2155,9 @@ impl App {
         if was.feeds.calendars != now.feeds.calendars {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
+        }
+        if was.alerts.in_pill != now.alerts.in_pill {
+            self.banners();
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);

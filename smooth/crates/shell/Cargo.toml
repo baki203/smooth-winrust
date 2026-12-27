@@ -11,6 +11,11 @@ license.workspace = true
 name = "smooth"
 path = "src/main.rs"
 
+# Starts itself once more, as the helper does.
+[[test]]
+name = "helper"
+harness = false
+
 [dependencies]
 smooth-core.workspace = true
 smooth-motion.workspace = true

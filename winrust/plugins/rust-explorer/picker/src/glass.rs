@@ -4,7 +4,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use winrust_common::{glass::{self, child, draw::{self, Look}, frame}, style::{Tone, frosted}};
 
 /// The fields: their edit boxes lie in a pill that the window paints.
-const FIELDS: [i32; 3] = [LOCATION, QUERY, NAME];
+const FIELDS: [i32; 4] = [LOCATION, QUERY, NAME, NEWNAME];
 
 /// Before the controls are made.
 pub(crate) unsafe fn adopt(h: HWND) {
@@ -28,21 +28,25 @@ pub(crate) unsafe fn controls(h: HWND, v: &View) {
     SendDlgItemMessageW(h, LIST, LB_SETITEMHEIGHT, 0, v.px(44) as _);
 }
 
-/// The boxes of the dialog in logical pixels, from the end of the title row.
-fn boxes(w: i32, h: i32) -> impl Fn(i32) -> [i32; 4] {
+/// The boxes of the dialog in logical pixels, from the end of the title row; `naming` while a new folder gets its name.
+fn boxes(w: i32, h: i32, mode: Mode, naming: bool) -> impl Fn(i32) -> [i32; 4] {
+    let (down, main) = (if naming { 48 } else { 0 }, if mode == Mode::Folder { 176 } else { 120 });
     move |id| match id {
         BACK => [16, 0, 40, 40],
         UP => [64, 0, 40, 40],
         LOCATION => [112, 0, w - 112 - 16 - 200 - 8, 40],
         QUERY => [w - 216, 0, 200, 40],
         PLACE..1015 => [16, 56 + (id - PLACE) * 48, 168, 44],
-        LIST => [200, 56, w - 216, h - 56 - 152],
+        NEWNAME if naming => [200, 56, w - 216, 40],
+        LIST => [200, 56 + down, w - 216, h - 56 - 152 - down],
         STATUS => [216, h - 144, w - 232, 24],
+        NAME if mode == Mode::Folder => [200, h - 112, w - 216, 40],
         NAME => [200, h - 112, w - 200 - 16 - 220 - 8, 40],
         TYPES => [w - 236, h - 112, 220, 40],
         NATIVE => [16, h - 56, 184, 40],
-        IDCANCEL => [w - 264, h - 56, 120, 40],
-        IDOK => [w - 136, h - 56, 120, 40],
+        NEW => [208, h - 56, 144, 40],
+        IDCANCEL => [w - 144 - main, h - 56, 120, 40],
+        IDOK => [w - 16 - main, h - 56, main, 40],
         _ => [0; 4],
     }
 }
@@ -51,8 +55,8 @@ fn boxes(w: i32, h: i32) -> impl Fn(i32) -> [i32; 4] {
 pub(crate) unsafe fn layout(h: HWND, v: &View) -> bool {
     if frame::top(h) == 0 { return false; }
     let (r, down) = (frame::content(h), frame::shift(h));
-    let at = boxes(r.right * 96 / v.dpi, r.bottom * 96 / v.dpi);
-    for id in [BACK, UP, LOCATION, QUERY, LIST, STATUS, NAME, TYPES, NATIVE, IDCANCEL, IDOK].into_iter().chain(PLACE..PLACE + 5) {
+    let at = boxes(r.right * 96 / v.dpi, r.bottom * 96 / v.dpi, v.mode, shown(h, NEWNAME));
+    for id in [BACK, UP, LOCATION, QUERY, NEWNAME, LIST, STATUS, NAME, TYPES, NATIVE, NEW, IDCANCEL, IDOK].into_iter().chain(PLACE..PLACE + 5) {
         let c = GetDlgItem(h, id);
         let [x, y, wd, ht] = at(id).map(|n| v.px(n));
         // the text of a field is inside its pill
@@ -67,9 +71,10 @@ pub(crate) unsafe fn layout(h: HWND, v: &View) -> bool {
 pub(crate) unsafe fn paint(h: HWND, v: &View) {
     child::paint(h, |dc| {
         let r = frame::content(h);
-        let at = boxes(r.right * 96 / v.dpi, r.bottom * 96 / v.dpi);
+        let at = boxes(r.right * 96 / v.dpi, r.bottom * 96 / v.dpi, v.mode, shown(h, NEWNAME));
         for id in FIELDS {
             let [x, y, wd, ht] = at(id).map(|n| v.px(n));
+            if ht == 0 { continue; }
             draw::round(dc, RECT { left: x, top: y, right: x + wd, bottom: y + ht }, pal().hover, ht);
         }
         let [x, y, wd, ht] = at(STATUS).map(|n| v.px(n));
@@ -198,9 +203,13 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_down_to_the_smallest_window() {
-        for (w, h) in [(640, 364), (860, 514), (1600, 900)] {
-            let at = boxes(w, h);
-            let all: Vec<[i32; 4]> = [BACK, UP, LOCATION, QUERY, LIST, STATUS, NAME, TYPES, NATIVE, IDCANCEL, IDOK].into_iter().chain(PLACE..PLACE + 5).map(at).collect();
+        for (w, h, mode, naming) in [(640, 364, Mode::Open, false), (720, 364, Mode::Save, true), (720, 364, Mode::Folder, true), (860, 514, Mode::Save, false), (1600, 900, Mode::Folder, false)] {
+            let at = boxes(w, h, mode, naming);
+            let mut ids = vec![BACK, UP, LOCATION, QUERY, LIST, STATUS, NAME, NATIVE, IDCANCEL, IDOK];
+            if mode != Mode::Folder { ids.push(TYPES); }
+            if mode != Mode::Open { ids.push(NEW); }
+            if naming { ids.push(NEWNAME); }
+            let all: Vec<[i32; 4]> = ids.into_iter().chain(PLACE..PLACE + 5).map(at).collect();
             for (i, a) in all.iter().enumerate() {
                 assert!(a[2] > 0 && a[3] > 0 && a[0] >= 16 && a[0] + a[2] <= w - 16 && a[1] + a[3] <= h - 8, "{i} {a:?} in {w}x{h}");
                 for b in &all[i + 1..] { assert!(a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1], "{a:?} {b:?} in {w}x{h}"); }

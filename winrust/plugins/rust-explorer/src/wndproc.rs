@@ -163,6 +163,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             wm::WM_UI => on_ui(h, wp, lp),
             // WM_DEVICECHANGE: a drive came or went (device tree changed, arrival, removal): debounce so bus resets don't stall (#186)
             0x0219 if !desk() && matches!(wp, 0x0007 | 0x8000 | 0x8004) => { SetTimer(h, 9, 400, None); 1 }
+            WM_GETMINMAXINFO if !desk() => { ui::least_size(lp); 0 }
             WM_ERASEBKGND if desk() && desk::erase(wp as _, h) => 1,
             WM_WINDOWPOSCHANGING if desk() => { // the desktop never rises above other windows
                 let wp = &mut *(lp as *mut WINDOWPOS);
@@ -196,7 +197,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     Ok(()) => go(h, p),
                     Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED as i32) => (),
                     Err(e) => {
-                        let header = tf!("Не удалось открыть «{}»", "Couldn't open \u{201C}{}\u{201D}", ja: "「{}」を開けませんでした", pt: "Não foi possível abrir \u{201C}{}\u{201D}", zh: "无法打开「{}」", es: "No se pudo abrir «{}»", de: "„{}“ konnte nicht geöffnet werden", fr: "Impossible d’ouvrir « {} »", tr: "\u{201C}{}\u{201D} açılamadı", tw: "無法開啟「{}」", uk: "Не вдалося відкрити «{}»", p.to_string_lossy());
+                        let header = open_failed_text(&p);
                         let message = format!("{header}\n\n{e}");
                         if winrust_common::glass::MessageBoxW(h, w(&message).as_ptr(), w("WinRust Explorer").as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDRETRY && wm::NETWORK_NAV.is_live(request) {
                             open_path(h, p);
@@ -211,8 +212,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 if done.invalidate_undo { record_unsupported(); }
                 else if let Some(undo) = done.undo { record(undo); }
                 after_job(h);
-                ui::status_dirty(h);
-                if let Some(e) = done.err { winrust_common::glass::MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
+                select_paths(&done.made);
+                if let Some(e) = done.err { warn(h, &e); }
                 if let Some(seq) = done.cut { actions::cut_arrived(seq); }
                 actions::drain_queued(h); // a paste that waited for this job
                 0

@@ -2,6 +2,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::*;
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_UPDATENOW, RedrawWindow};
 
 /// The place of a window when none was closed yet.
@@ -37,13 +38,20 @@ pub(super) unsafe fn open(win: HWND, dir: PathBuf, pick: Option<String>) {
     let (dpi, mut r) = (GetDpiForWindow(win) as usize, RECT::default());
     GetWindowRect(win, &mut r);
     SendMessageW(win, WM_DPICHANGED, dpi, &r as *const _ as isize); // Windows tells a visible window; nothing happens at the same DPI
-    load(win, dir);
-    place(win, saved, true);
+    load(win, dir.clone());
+    let missing = cur_dir().as_os_str().is_empty().then(|| why(&dir));
+    if missing.is_some() { load(win, nearest_above(&dir)); } // the window opens on what is there, and says so below
     if let Some(name) = pick { select_row(&name); }
+    // Windows keeps it off the screen until it is painted: the title stood there before the list did
+    let cloak = |on: i32| DwmSetWindowAttribute(win, DWMWA_CLOAK as u32, (&raw const on).cast(), 4);
+    cloak(1);
+    place(win, saved, true);
     RedrawWindow(win, ptr::null(), ptr::null_mut(), RDW_UPDATENOW | RDW_ALLCHILDREN);
+    cloak(0);
     // a folder opened from another app came up behind the window in front: Windows refused it the foreground (#272)
     if IsIconic(win) == 0 && GetForegroundWindow() != win { winrust_common::fg::force(win); }
     after_first_picture(win);
+    if let Some(m) = missing { cannot_open(win, &dir, &m); }
 }
 
 /// What the window can do without for the moment it takes to paint: drops, the clipboard cue, being found by other apps.

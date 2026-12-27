@@ -4,6 +4,7 @@ use crate::autostart::{
     mark_session_value, may_end_explorer, missing_autostart, record_running, start_night_light,
     startup_run,
 };
+use crate::dialogs::Dialogs;
 use crate::leftovers::Leftovers;
 use crate::restarts::{PAUSE, Restarts};
 use crate::schedule;
@@ -137,8 +138,10 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let (mut kids, mut last) = (vec![], began);
     let mut seen_procs = std::collections::HashSet::new();
     let mut leftovers = Leftovers::new(began);
+    let mut dialogs = Dialogs::new(began);
     loop {
         thread::sleep(Duration::from_secs(3));
+        dialogs.keep();
         schedule::apply(); // turns Night Light on and off at the user's times while the session runs
         if !policy.custom_desktop && native_retry.elapsed() >= Duration::from_secs(15) {
             native_retry = Instant::now();

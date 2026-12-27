@@ -15,6 +15,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
         WM_NCDESTROY => { SetWindowLongPtrW(h, GWLP_USERDATA, 0); }
         WM_CLOSE => { PostMessageW(h, ACTION, IDCANCEL as _, 0); return 0; }
         WM_COMMAND => { PostMessageW(h, ACTION, wp, 0); return 0; }
+        winrust_common::fg::WM_FORCE => { winrust_common::fg::take_foreground(h); return 0; }
         WM_SIZE if wp != SIZE_MINIMIZED as usize => { layout(h, v); return 0; }
         WM_ERASEBKGND => {
             let mut r = RECT::default();
@@ -32,7 +33,7 @@ pub(crate) unsafe extern "system" fn wnd(h: HWND, msg: u32, wp: usize, lp: isize
         WM_DRAWITEM if lp != 0 && winrust_common::glass::frame::top(h)!=0 => { glass::item(v, &*(lp as *const DRAWITEMSTRUCT)); return 1; }
         WM_DRAWITEM if lp != 0 => { paint::draw(v, &*(lp as *const DRAWITEMSTRUCT)); return 1; }
         WM_GETMINMAXINFO if lp != 0 => {
-            (* (lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x:v.px(640), y:v.px(420) };
+            (* (lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x:v.px(if v.mode==Mode::Open { 640 } else { 720 }), y:v.px(420) };
             return 0;
         }
         _ => {}
@@ -54,16 +55,26 @@ pub(crate) unsafe fn layout(h: HWND,v: &View) {
     place(LOCATION,94,12,width-306,32);
     place(QUERY,width-202,12,190,32);
     for i in 0..5 { place(PLACE+i,12,58+i*39,142,34); }
-    place(LIST,164,56,width-176,height-153);
+    let naming=if shown(h,NEWNAME) { 36 } else { 0 };
+    place(NEWNAME,164,56,width-176,28);
+    place(LIST,164,56+naming,width-176,height-153-naming);
     place(STATUS,14,height-91,width-28,19);
-    place(NAME,14,height-67,width-245,28);
+    place(NAME,14,height-67,if v.mode==Mode::Folder { width-26 } else { width-245 },28);
     place(TYPES,width-220,height-67,208,240);
     place(NATIVE,12,height-35,168,29);
-    place(IDOK,width-220,height-35,98,29);
+    place(NEW,188,height-35,130,29);
+    let more=if v.mode==Mode::Folder { 52 } else { 0 };
+    place(IDOK,width-220-more,height-35,98+more,29);
     place(IDCANCEL,width-114,height-35,102,29);
 }
 
-pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
+/// Wants to be seen, whether or not the dialog itself is on the screen yet.
+pub(crate) unsafe fn shown(h: HWND,id: i32) -> bool {
+    let c=GetDlgItem(h,id);
+    !c.is_null() && GetWindowLongW(c,GWL_STYLE) as u32 & WS_VISIBLE!=0
+}
+
+pub(crate) unsafe fn controls(h: HWND,v:&View, ask:&Ask) -> bool {
     let mut ok = true;
     let mut add = |id,class:&str,label:&str,flags:u32| {
         let c=CreateWindowExW(0,w(class).as_ptr(),w(label).as_ptr(),WS_CHILD|WS_VISIBLE|flags,0,0,1,1,h,id as usize as _,GetModuleHandleW(null()),null());
@@ -87,18 +98,30 @@ pub(crate) unsafe fn controls(h: HWND,v:&View, filters:&[(&str,&str)]) -> bool {
         t!("Документы","Documents",ja:"ドキュメント",pt:"Documentos",zh:"文档", es: "Documentos", de: "Dokumente",tw:"文件", uk: "Документи"),
         t!("Изображения","Pictures",ja:"画像",pt:"Imagens",zh:"图片", es: "Imágenes", de: "Bilder",tw:"圖片", uk: "Зображення"),
     ].into_iter().enumerate() { add(PLACE+i as i32,"BUTTON",label,button); }
-    let list=add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|border|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY) as u32);
+    let list=add(LIST,"LISTBOX","",WS_TABSTOP|WS_VSCROLL|border|(LBS_NODATA|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|LBS_NOTIFY | if v.many { LBS_EXTENDEDSEL } else { 0 }) as u32);
     SendMessageW(list,LB_SETITEMHEIGHT,0,v.px(30) as _);
     add(STATUS,"STATIC","",0);
-    let name=add(NAME,"EDIT","",edit);
-    SendMessageW(name,EM_SETCUEBANNER,1,w(filename).as_ptr() as _);
-    let types=add(TYPES,"COMBOBOX","",WS_VSCROLL|WS_TABSTOP|CBS_DROPDOWNLIST as u32);
-    for &(label,_) in filters { SendMessageW(types,CB_ADDSTRING,0,w(label).as_ptr() as _); }
-    SendMessageW(types,CB_SETCURSEL,0,0);
-    add(IDOK,"BUTTON",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir", de: "Öffnen",tw:"開啟", uk: "Відкрити"),button);
+    if v.mode!=Mode::Open {
+        let c=add(NEWNAME,"EDIT","",edit);
+        ShowWindow(c,SW_HIDE);
+    }
+    let name=add(NAME,"EDIT",&ask.name,edit);
+    let folder=t!("Папка","Folder",ja:"フォルダー",pt:"Pasta",zh:"文件夹", es: "Carpeta", de: "Ordner",tw:"資料夾", uk: "Папка");
+    SendMessageW(name,EM_SETCUEBANNER,1,w(if v.mode==Mode::Folder { folder } else { filename }).as_ptr() as _);
+    if v.mode!=Mode::Folder {
+        let types=add(TYPES,"COMBOBOX","",WS_VSCROLL|WS_TABSTOP|CBS_DROPDOWNLIST as u32);
+        for (label,_) in &ask.types { SendMessageW(types,CB_ADDSTRING,0,w(label).as_ptr() as _); }
+        SendMessageW(types,CB_SETCURSEL,ask.kind,0);
+    }
+    add(IDOK,"BUTTON",match v.mode {
+        Mode::Open=>t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir", de: "Öffnen",tw:"開啟", uk: "Відкрити"),
+        Mode::Save=>t!("Сохранить","Save",ja:"保存",pt:"Salvar",zh:"保存", es: "Guardar", de: "Speichern",tw:"儲存", uk: "Зберегти"),
+        Mode::Folder=>t!("Выбрать папку","Select folder",ja:"フォルダーの選択",pt:"Selecionar pasta",zh:"选择文件夹", es: "Elegir carpeta", de: "Ordner auswählen",tw:"選取資料夾", uk: "Вибрати папку"),
+    },button);
     add(IDCANCEL,"BUTTON",t!("Отмена","Cancel",ja:"キャンセル",pt:"Cancelar",zh:"取消", es: "Cancelar", de: "Abbrechen",tw:"取消", uk: "Скасувати"),button);
     add(NATIVE,"BUTTON",t!("Диалог Windows","Windows dialog",ja:"Windows ダイアログ",pt:"Diálogo do Windows",zh:"Windows 对话框", es: "Diálogo de Windows", de: "Windows-Dialog",tw:"Windows 對話方塊", uk: "Діалог Windows"),button);
-    for id in [NAME,QUERY,LOCATION] {
+    if v.mode!=Mode::Open { add(NEW,"BUTTON",new_folder(),button); }
+    for id in [NAME,QUERY,LOCATION,NEWNAME] {
         SendDlgItemMessageW(h,id,EM_SETMARGINS,(EC_LEFTMARGIN|EC_RIGHTMARGIN) as usize,(v.px(7)*0x10001) as _);
     }
     if !style().light() {
@@ -119,21 +142,6 @@ pub(crate) fn place(index: i32) -> PathBuf {
     known_folder(&id).unwrap_or_else(home)
 }
 
-// The common dialog can display just the profile name or a known folder,
-// including when Vivaldi opens its file chooser at the user's home directory.
-// Resolve only explicit filesystem locations, never an arbitrary relative path.
-pub fn named_folder(label: &str) -> Option<PathBuf> {
-    use windows_sys::Win32::UI::Shell::*;
-    if label.is_empty() || label.contains(['\\','/',':']) { return None; }
-    if let Some(profile)=std::env::var_os("USERPROFILE").map(PathBuf::from)
-        && profile.file_name().is_some_and(|name|name.eq_ignore_ascii_case(label)) {
-        return Some(profile);
-    }
-    [("Desktop",FOLDERID_Desktop),("Downloads",FOLDERID_Downloads),("Documents",FOLDERID_Documents),
-     ("Pictures",FOLDERID_Pictures),("Music",FOLDERID_Music),("Videos",FOLDERID_Videos)]
-        .iter().find(|(name,_)|name.eq_ignore_ascii_case(label)).and_then(|(_,id)|known_folder(id))
-}
-
 pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::{System::Com::CoTaskMemFree,UI::Shell::*};
     unsafe {
@@ -147,19 +155,23 @@ pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     }
 }
 
-pub(crate) unsafe fn refresh(h: HWND,v:&View,filters:&[(&str,&str)]) {
+pub(crate) fn new_folder() -> &'static str {
+    t!("Новая папка","New folder",ja:"新しいフォルダー",pt:"Nova pasta",zh:"新建文件夹", es: "Nueva carpeta", de: "Neuer Ordner",tw:"新增資料夾", uk: "Нова папка")
+}
+
+pub(crate) unsafe fn refresh(h: HWND,v:&View,types:&[(String,String)]) {
     let query=text(GetDlgItem(h,QUERY)).to_lowercase();
     let index=SendDlgItemMessageW(h,TYPES,CB_GETCURSEL,0,0) as usize;
-    let mask=filters.get(index).map_or("*.*",|pair|pair.1);
+    let mask=types.get(index).map_or("*.*",|pair|&pair.1);
     let mut visible=v.visible.borrow_mut();
     visible.clear();
     for (i,row) in v.rows.borrow().iter().enumerate() {
-        if (row.dir || listing::matches(&row.name,mask)) && (query.is_empty() || row.name.to_lowercase().contains(&query)) { visible.push(i); }
+        if (row.dir || v.mode!=Mode::Folder && listing::matches(&row.name,mask)) && (query.is_empty() || row.name.to_lowercase().contains(&query)) { visible.push(i); }
     }
     let count=visible.len();
     drop(visible);
     let list=GetDlgItem(h,LIST);
-    SendMessageW(list,LB_SETCURSEL,usize::MAX,0);
+    if !v.many { SendMessageW(list,LB_SETCURSEL,usize::MAX,0); }
     SendMessageW(list,LB_SETCOUNT,count,0);
     InvalidateRect(list,null(),1);
     SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目", es: "Elementos", de: "Elemente",tw:"項目", uk: "Елементи"))).as_ptr());

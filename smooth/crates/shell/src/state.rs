@@ -41,6 +41,9 @@ pub enum What {
     Windows(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
+    /// Something a program has to say, by the number of its card, and how many more there are.
+    Card(u16),
+    More,
     Menu(Menu),
     Tip(String),
     Settings(Page),
@@ -183,6 +186,10 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    CardOpen(u16),
+    CardClose(u16),
+    /// The list of all notifications.
+    Notes,
     NotesClear,
     CopyCode,
     Day(Date),
@@ -378,6 +385,9 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub cards: crate::cards::Cards,
+    /// The card under the pointer.
+    pub card: Option<u16>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -466,6 +476,8 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            cards: Default::default(),
+            card: None,
             code: None,
             shot: None,
             volume_until: None,
@@ -574,6 +586,10 @@ impl State {
         }
         smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
     }
+    /// Whether this shows the windows of an app that has none any more.
+    pub fn nothing_to_preview(&self, w: &What) -> bool {
+        matches!(w, What::Windows(id) if !self.owner.values().any(|o| o == id))
+    }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
         let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
@@ -656,7 +672,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
         st.main = 1;
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
             st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
@@ -678,8 +694,16 @@ mod tests {
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
     }
     #[test]
+    fn a_preview_is_over_with_its_last_window() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
+        st.owner.insert(7, "Mail".into());
+        assert!(!st.nothing_to_preview(&What::Windows("Mail".into())) && st.nothing_to_preview(&What::Windows("Chat".into())));
+        st.owner.clear();
+        assert!(st.nothing_to_preview(&What::Windows("Mail".into())) && !st.nothing_to_preview(&What::Home));
+    }
+    #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {

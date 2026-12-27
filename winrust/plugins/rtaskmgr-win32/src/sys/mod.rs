@@ -11,7 +11,7 @@ mod diag;
 mod launch;
 mod process;
 
-pub use diag::{Spi, cpu_times_each, core_load, dpc_share, fold_cpu_times, hung_windows, totals, window_titles};
+pub use diag::{Spi, cpu_times_each, core_load, dpc_share, fold_cpu_times, hung_windows, private_sets, totals, window_titles};
 pub use launch::{is_admin, relaunch_as_admin, run_elevated_task, run_task, run_unelevated, start_real_taskmgr, taskmgr_args};
 pub use process::{PRIORITIES, end_and_wait, ensure_priority, kill, priority_name, process_user, set_affinity, set_efficiency, set_priority, suspend};
 

@@ -15,12 +15,20 @@ pub(super) unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, 
                 let mut r: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut r);
                 if glass() {
+                    if WindowFromDC(wp as HDC) != h { return 1; } // a button asks for the ground of its picture, which has it already
                     // for the windows that paint nothing themselves: the bare glass with its title row and fields
                     winrust_common::glass::child::through(wp as HDC, r, r, |dc| bar::paint(h, dc));
                     return 1;
                 }
                 FillRect(wp as HDC, &r, brush());
                 return 1;
+            }
+            WM_GETMINMAXINFO => {
+                let r = DefSubclassProc(h, msg, wp, lp);
+                let least = GetPropW(h, w("wr-least").as_ptr()) as usize as i32;
+                let to = &mut (*(lp as *mut MINMAXINFO)).ptMinTrackSize;
+                (to.x, to.y) = (to.x.max(least & 0xFFFF), to.y.max(least >> 16));
+                return r;
             }
             // a read-only box asks as a label does
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if msg == WM_CTLCOLOREDIT || bar::is_edit(lp as HWND) => {

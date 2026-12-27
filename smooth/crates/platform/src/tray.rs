@@ -4,7 +4,7 @@ use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -246,6 +246,14 @@ unsafe fn lend_tasks(h: HWND) {
 }
 
 const RAISE: usize = 1;
+/// What `SHQueryUserNotificationState` asks the taskbar, and waits for up to seven seconds. Discord and others ask before every
+/// notification, and send nothing unless they hear that they are welcome.
+const WELCOME: u32 = WM_USER + 239;
+/// Whether something is full screen where notifications are shown.
+pub static FULL: AtomicBool = AtomicBool::new(false);
+fn welcome() -> LRESULT {
+    LRESULT(if FULL.load(Relaxed) { QUNS_BUSY } else { QUNS_ACCEPTS_NOTIFICATIONS }.0 as isize)
+}
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -310,6 +318,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 PostQuitMessage(0);
                 LRESULT(0)
             }
+            WELCOME if explorer().is_none() => welcome(),
             // Everything else that programs ask of the taskbar goes to the real one.
             _ if m >= WM_USER => forward(m, w, l, explorer()),
             _ => DefWindowProcW(h, m, w, l),
@@ -332,6 +341,7 @@ pub fn start(post: Post<Event>) {
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(h, WELCOME, MSGFLT_ALLOW, None);
         lend_tasks(h);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
@@ -422,6 +432,30 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A stand-in for the taskbar, so it wants a desktop of its own, without Explorer.
+    #[test]
+    #[ignore = "shows a window called Shell_TrayWnd"]
+    fn programs_hear_that_notifications_are_welcome() {
+        assert!(explorer().is_none());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let hi = GetModuleHandleW(None).unwrap();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() });
+            CreateWindowExW(WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None).unwrap();
+            tx.send(()).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+        });
+        rx.recv().unwrap();
+        for (full, state) in [(false, QUNS_ACCEPTS_NOTIFICATIONS), (true, QUNS_BUSY), (false, QUNS_ACCEPTS_NOTIFICATIONS)] {
+            FULL.store(full, Relaxed);
+            let t = std::time::Instant::now();
+            assert_eq!(unsafe { SHQueryUserNotificationState() }.unwrap(), state);
+            println!("{state:?} after {:?}", t.elapsed());
+        }
+    }
     #[test]
     fn the_question_for_the_taskbar_is_read_in_both_forms() {
         let mut b = vec![0u8; 0x40];

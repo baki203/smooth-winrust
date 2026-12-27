@@ -22,6 +22,25 @@ pub unsafe fn buffer(h: HWND) {
     }
 }
 
+/// A window that paints itself and has scrollbars of Windows' own: they become the glass's slim ones.
+///
+/// # Safety
+/// `h` is a child window of the calling thread.
+pub unsafe fn bars(h: HWND) {
+    unsafe { SetWindowSubclass(h, Some(barred), ID, 0) };
+}
+
+unsafe extern "system" fn barred(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if m == WM_WINDOWPOSCHANGING { unsafe { scroll::ahead(h, lp) }; }
+    let r = unsafe { DefSubclassProc(h, m, wp, lp) };
+    match m {
+        WM_NCDESTROY => scroll::remove(h),
+        WM_SIZE | WM_WINDOWPOSCHANGED | WM_PAINT | WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_SHOWWINDOW | WM_STYLECHANGED => scroll::update(h),
+        _ => {}
+    }
+    r
+}
+
 /// An edit box: it also draws between two WM_PAINTs. On dark glass its colours (`glass::field`) are made for that; on
 /// light glass what it drew gets its opacity right after each message.
 ///
@@ -32,6 +51,7 @@ pub unsafe fn edit(h: HWND) {
 }
 
 unsafe extern "system" fn buffered(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if m == WM_WINDOWPOSCHANGING { unsafe { scroll::ahead(h, lp) }; }
     let r = unsafe { buffered_message(h, m, wp, lp) };
     match m {
         WM_NCDESTROY => scroll::remove(h),
@@ -116,6 +136,7 @@ unsafe fn picture(h: HWND, to: HDC, r: RECT, part: RECT) {
 pub unsafe fn paint(h: HWND, draw: impl FnOnce(HDC)) {
     unsafe {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        super::frame::with(h, |w| w.paints = true);
         let to = BeginPaint(h, &mut ps);
         if frosted() {
             let mut r = RECT::default();
@@ -218,6 +239,7 @@ unsafe fn dark_caret(h: HWND) {
 thread_local!(static CARET: std::cell::Cell<isize> = const { std::cell::Cell::new(0) });
 
 unsafe extern "system" fn settled(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if m == WM_WINDOWPOSCHANGING { unsafe { scroll::ahead(h, lp) }; }
     let r = unsafe { DefSubclassProc(h, m, wp, lp) };
     let draws = matches!(m, WM_PAINT | WM_ERASEBKGND | WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_MOUSELEAVE
         | WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | WM_SETFOCUS | WM_KILLFOCUS | WM_SETTEXT | WM_TIMER | WM_ENABLE | WM_COMMAND | WM_CUT | WM_PASTE | WM_CLEAR | WM_UNDO)
@@ -228,7 +250,10 @@ unsafe extern "system" fn settled(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: us
         _ => {}
     }
     if draws && live() && super::settles() {
+        // A caret drawn on what has no opacity yet would be taken for finished, as light as the glass: away with it meanwhile
+        let caret = unsafe { HideCaret(h) } != 0;
         unsafe { settle(h) };
+        if caret { unsafe { ShowCaret(h) }; }
         if style::style().light() && matches!(m, WM_SETFOCUS | WM_KEYDOWN | WM_CHAR | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_SIZE) { unsafe { dark_caret(h) }; }
     }
     r

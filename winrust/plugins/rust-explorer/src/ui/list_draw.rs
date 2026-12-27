@@ -27,10 +27,20 @@ pub(crate) fn friendly_date(ft: u64) -> String { friendly_date_in(date_text(ft),
 pub(crate) fn friendly_date_in(s: String, days: &Days) -> String {
     let (today, yest) = (&days.today, &days.yest);
     match s.get(..10) {
-        Some(d) if s.len() >= 16 && today.get(..10) == Some(d) => tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", es: "Hoy, {}", de: "Heute, {}", fr: "Aujourd’hui, {}", tr: "Bugün, {}", tw: "今天 {}", uk: "Сьогодні, {}", &s[11..]),
-        Some(d) if s.len() >= 16 && yest.get(..10) == Some(d) => tf!("Вчера, {}", "Yesterday, {}", ja: "昨日 {}", pt: "Ontem, {}", zh: "昨天 {}", es: "Ayer, {}", de: "Gestern, {}", fr: "Hier, {}", tr: "Dün, {}", tw: "昨天 {}", uk: "Учора, {}", &s[11..]),
-        _ => s,
+        Some(d) if s.len() >= 16 && today.get(..10) == Some(d) => tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", es: "Hoy, {}", de: "Heute, {}", fr: "Aujourd’hui, {}", tr: "Bugün, {}", tw: "今天 {}", uk: "Сьогодні, {}", shown_time(&s)),
+        Some(d) if s.len() >= 16 && yest.get(..10) == Some(d) => tf!("Вчера, {}", "Yesterday, {}", ja: "昨日 {}", pt: "Ontem, {}", zh: "昨天 {}", es: "Ayer, {}", de: "Gestern, {}", fr: "Hier, {}", tr: "Dün, {}", tw: "昨天 {}", uk: "Учора, {}", shown_time(&s)),
+        _ => shown_date(&s),
     }
+}
+
+/// The day of `s` (from `date_text`) alone: "Today", "Yesterday" or the date.
+pub(crate) fn friendly_day(s: String) -> String { friendly_day_in(&s, &days_now()) }
+
+pub(crate) fn friendly_day_in(s: &str, days: &Days) -> String {
+    let is = |day: &str| s.len() >= 16 && s.get(..10) == day.get(..10);
+    if is(&days.today) { t!("Сегодня", "Today", ja: "今日", pt: "Hoje", zh: "今天", es: "Hoy", de: "Heute", fr: "Aujourd’hui", tr: "Bugün", tw: "今天", ko: "오늘", uk: "Сьогодні").into() }
+    else if is(&days.yest) { t!("Вчера", "Yesterday", ja: "昨日", pt: "Ontem", zh: "昨天", es: "Ayer", de: "Gestern", fr: "Hier", tr: "Dün", tw: "昨天", ko: "어제", uk: "Учора").into() }
+    else { shown_day(s) }
 }
 
 /// "3 items" with the right plural: the status line counts rows and the selection.
@@ -228,19 +238,23 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if EDIT_ROW.get() == i as isize {
                 let er = EDIT_RECT.get();
                 let frame = rc(er.left - sc(5), er.top - sc(3), er.right + sc(5), er.bottom + sc(3));
-                fill(dc, frame, pal().line, sc(5));
+                // on glass outlined like the address pill while it is typed in: a line below would stick out of the round ends
+                fill(dc, frame, if glass { pal().accent } else { pal().line }, sc(5));
                 fill(dc, rc(frame.left + 1, frame.top + 1, frame.right - 1, frame.bottom - 1), self::pill(), sc(4));
-                fill(dc, rc(frame.left + 1, frame.bottom - sc(2), frame.right - 1, frame.bottom), pal().accent, sc(2));
+                if !glass { fill(dc, rc(frame.left + 1, frame.bottom - sc(2), frame.right - 1, frame.bottom), pal().accent, sc(2)); }
             } else {
                 text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), pill.top, x[1] - sc(8), pill.bottom), pal().text, DT_LEFT);
             }
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
-            let details = if drives { drive_text(&name, 1) } else { friendly_date(time) };
-            text(dc, &details, rc(x[1] + sc(10), pill.top, x[2] - sc(8), pill.bottom), dim, DT_LEFT);
-            let kind = if drives { drive_text(&name, 2) } else { type_text(&name, is_dir) };
-            text(dc, &kind, rc(x[2] + sc(10), pill.top, x[3] - sc(8), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
+            // a column that did not fit is not there at all (`colfit`)
+            let details = if cw[1] == 0 { String::new() } else if drives { drive_text(&name, 1) } else if day_only() { friendly_day(date_text(time)) } else { friendly_date(time) };
+            if cw[1] > 0 { text(dc, &details, rc(x[1] + sc(10), pill.top, x[2] - sc(8), pill.bottom), dim, DT_LEFT); }
+            if cw[2] > 0 {
+                let kind = if drives { drive_text(&name, 2) } else { type_text(&name, is_dir) };
+                text(dc, &kind, rc(x[2] + sc(10), pill.top, x[3] - sc(8), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
+            }
+            if cw[3] > 0 && (drives || size != SIZE_UNKNOWN) { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
                 text(dc, &capacity, rc(x[3] + sc(10), pill.top, x[3] + cw[3] - sc(if glass { 24 } else { 14 }), pill.bottom), dim, if glass { DT_RIGHT } else { DT_LEFT });
             }

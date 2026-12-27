@@ -23,6 +23,14 @@ pub fn from_w(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
 }
 
+/// The date as this user's Windows writes it.
+pub fn short_date(t: &SYSTEMTIME) -> String {
+    use windows_sys::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
+    let mut b = [0u16; 80];
+    let n = unsafe { GetDateFormatEx(null(), DATE_SHORTDATE, t, null(), b.as_mut_ptr(), b.len() as i32, null()) };
+    if n > 1 { from_w(&b) } else { format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay) }
+}
+
 /// Logical (96 dpi) pixels to physical.
 pub fn px(v: i32) -> i32 {
     v * unsafe { GetDpiForSystem() } as i32 / 96
@@ -101,9 +109,16 @@ pub fn window(class: &str, title: &str, width: i32, height: i32, proc: Proc, sty
         assert!(!h.is_null(), "window was not created");
         apply_icon(h);
         frame(h);
+        if style & WS_THICKFRAME != 0 { least(h, 520, 340); }
         if style & WS_POPUP == 0 { winrust_common::place_kept::remember(h); }
         h
     }
+}
+
+/// The window gets no smaller than this (logical pixels, without the glass's title row and menus); `theme` answers Windows.
+pub fn least(h: HWND, width: i32, height: i32) {
+    let height = height + if glass() { 80 } else { 0 };
+    unsafe { SetPropW(h, w("wr-least").as_ptr(), (px(width) | px(height) << 16) as usize as HANDLE) };
 }
 
 /// The title row of the Glass style over the page of a window; the notepad has its tabs in it (`notepad`).
@@ -205,7 +220,21 @@ pub fn place(h: HWND, x: i32, y: i32, cx: i32, cy: i32) {
     let [left, top, ..] = bar::inset(parent);
     let (x, y) = (x + left, y + top + winrust_common::glass::frame::shift(parent));
     if glass() && bar::is_edit(h) { return bar::field(h, RECT { left: x, top: y, right: x + cx.max(0), bottom: y + cy.max(0) }); }
-    unsafe { MoveWindow(h, x, y, cx.max(0), cy.max(0), 1) };
+    move_to(h, RECT { left: x, top: y, right: x + cx.max(0), bottom: y + cy.max(0) });
+}
+
+/// Puts the control `h` at `r` (client pixels of its parent). MoveWindow would paint it and the parent below it at once, for each
+/// of forty keys; so all of them are painted once, when they have their places.
+pub fn move_to(h: HWND, r: RECT) {
+    unsafe {
+        let (parent, mut old): (HWND, RECT) = (GetParent(h), std::mem::zeroed());
+        GetWindowRect(h, &mut old);
+        MapWindowPoints(null_mut(), parent, (&raw mut old).cast(), 2);
+        if (old.left, old.top, old.right, old.bottom) == (r.left, r.top, r.right, r.bottom) { return; }
+        SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS);
+        InvalidateRect(parent, &old, 1);
+        RedrawWindow(h, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+    }
 }
 
 pub fn client(h: HWND) -> (i32, i32) {

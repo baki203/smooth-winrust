@@ -2,7 +2,7 @@
 use crate::sqlite::{stamp, Db};
 use crate::util::Worker;
 use crate::Post;
-use smooth_core::toast::{face, lines, link, Face};
+use smooth_core::toast::{answer, face, lines, link, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,9 @@ use std::time::Duration;
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
+use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, CLSCTX_LOCAL_SERVER};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::UI::Notifications::INotificationActivationCallback;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -36,6 +39,12 @@ pub enum Event {
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     Look,
+    /// Some program has just shown one.
+    Shown,
+    /// Whether we show them, so that Windows need not.
+    Ours(bool),
+    /// Clicked: whoever sent it opens what it is about. Before `Remove`, as programs forget what is gone.
+    Clicked(u32),
     Remove(u32),
     Clear,
 }
@@ -75,6 +84,19 @@ fn read(ids: &[u32], known: &[Note], name: &impl Fn(&str) -> String) -> Option<V
         });
     }
     Some(out)
+}
+/// Tell the program that sent it that it was clicked, just as Windows would.
+fn click(id: u32) -> Option<()> {
+    const ONE: &CStr = c"SELECT n.Payload, n.Tag, h.PrimaryId FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Id = ?1 LIMIT 1";
+    let [xml, tag, sender] = <[String; 3]>::try_from(Db::open(&database()?)?.rows(ONE, id as i64)?.pop()?).ok()?;
+    let to = crate::apps::activator(&sender)?;
+    let said = answer(&xml, &tag, crate::apps::is_electron(&to));
+    unsafe {
+        let it: INotificationActivationCallback = CoCreateInstance(&to, None, CLSCTX_LOCAL_SERVER).ok()?;
+        // Otherwise it may only blink in the taskbar.
+        let _ = CoAllowSetForegroundWindow(&it, None);
+        it.Activate(&HSTRING::from(sender), &HSTRING::from(said), &[]).ok()
+    }
 }
 /// The official way, in case the other one stops working.
 fn ask(n: &UserNotification) -> Result<Note> {
@@ -168,6 +190,7 @@ pub fn start(post: Post<Event>, name: impl Fn(&str) -> String + Send + 'static) 
     let (mut name, mut reader) = (Some(Box::new(name) as Name), None);
     let again = Arc::new(AtomicBool::new(true));
     let soon = again.clone();
+    let mut ours = None;
     let w = Worker::new("notifications", move |all| {
         if let Some(n) = name.take() {
             reader = Reader::new(n, &post);
@@ -176,18 +199,41 @@ pub fn start(post: Post<Event>, name: impl Fn(&str) -> String + Send + 'static) 
         for c in &all {
             // Windows writes both down as well.
             match c {
+                Cmd::Clicked(id) => {
+                    // A program that hangs must not hold up the rest.
+                    let (id, (done, wait)) = (*id, std::sync::mpsc::channel());
+                    if crate::util::thread("notification-click", move || {
+                        click(id);
+                        let _ = done.send(());
+                    }) {
+                        let _ = wait.recv_timeout(Duration::from_secs(2));
+                    }
+                }
                 Cmd::Remove(id) => drop(r.l.RemoveNotification(*id)),
                 Cmd::Clear => drop(r.l.ClearNotifications()),
-                Cmd::Look => {}
+                Cmd::Ours(on) => ours = Some(*on),
+                Cmd::Look | Cmd::Shown => {}
             }
         }
-        if all.iter().any(|c| matches!(c, Cmd::Look)) && r.look(&post).is_none() {
+        let asked = all.iter().any(|c| matches!(c, Cmd::Ours(_)));
+        if let Some(on) = ours.filter(|on| asked || *on && all.iter().any(|c| matches!(c, Cmd::Shown))) {
+            // Without a look at them we have nothing to show instead.
+            crate::banners::quiet(on && allowed(r.l.GetAccessStatus()));
+        }
+        if all.iter().any(|c| matches!(c, Cmd::Look | Cmd::Shown)) && r.look(&post).is_none() {
             soon.store(true, Relaxed);
         }
     });
     // The change event only works for packaged apps, so see every now and then whether anything was written.
     let (me, db) = (w.clone(), database());
     crate::watch::join(move |w| {
+        // Windows notes there when a program has last shown one, some 20 ms after it has written it down. Should the list
+        // not be ready by then, there is the next turn.
+        let (now, soon) = (me.clone(), again.clone());
+        w.values(HKEY_CURRENT_USER, crate::banners::PROGRAMS, move || {
+            soon.store(true, Relaxed);
+            now.send(Cmd::Shown);
+        });
         // When the list had last been written to at the last look, and how many turns ago that was.
         let (mut written, mut turns) = (None, 0);
         w.every(Duration::from_millis(1500), move || {
@@ -201,4 +247,34 @@ pub fn start(post: Post<Event>, name: impl Fn(&str) -> String + Send + 'static) 
         });
     });
     w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "says who hears of a click on this PC, and how long finding out takes"]
+    fn who_hears_of_a_click() {
+        let (done, wait) = std::sync::mpsc::channel();
+        crate::util::thread("test-click", move || {
+            for id in std::env::var("SMOOTH_SENDERS").unwrap_or_default().split(';') {
+                let t = std::time::Instant::now();
+                let to = crate::apps::activator(id);
+                println!("{id}: {to:?}, Electron {:?}, {:?}", to.as_ref().map(crate::apps::is_electron), t.elapsed());
+            }
+            done.send(()).unwrap();
+        });
+        wait.recv().unwrap();
+    }
+    #[test]
+    #[ignore = "reads the notifications of whoever runs it, and says how long that takes"]
+    fn how_long_a_look_takes() {
+        let db = database().unwrap();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let ids = numbers(&db).unwrap();
+            let n = read(&ids, &[], &|_| String::new()).unwrap().len();
+            println!("{n} notifications in {:?}", t.elapsed());
+        }
+    }
 }

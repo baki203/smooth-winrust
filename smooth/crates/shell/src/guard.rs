@@ -1,6 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
-use smooth_platform::{taskbar, util};
+use smooth_platform::{banners, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
@@ -62,6 +62,10 @@ pub fn watch(pid: u32) {
             let _ = Command::new(exe).spawn();
         }
         return;
+    }
+    // Nobody shows notifications any more, so Windows does it again.
+    if !running() {
+        banners::quiet(false);
     }
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back,
     // unless another copy has taken over.

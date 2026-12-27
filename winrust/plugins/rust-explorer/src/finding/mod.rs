@@ -85,6 +85,7 @@ fn search_title(q: &str, n: usize, where_: &str, more: &str, live: bool) -> Stri
 
 fn prepare_search_list(h: HWND, q: &str, rows: Vec<Row>, where_: &str, more: &str, live: bool) {
     SEARCH_LIVE.store(live, Relaxed);
+    remember_scroll(); // Back returns to the folder as it was left
     ui::set_search(Some(q.to_string()));
     drop_waiting(None);
     show_title(h, q, rows.len(), where_, more, live);
@@ -112,7 +113,10 @@ fn prepare_search_list(h: HWND, q: &str, rows: Vec<Row>, where_: &str, more: &st
 
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
-    unsafe { InvalidateRect(list, ptr::null(), 1) };
+    unsafe {
+        InvalidateRect(list, ptr::null(), 1);
+        ui::status_dirty(h);
+    }
     details::refresh();
 }
 
@@ -140,14 +144,19 @@ pub(super) fn on_search_step(h: HWND, step: SearchStep) {
     if !wm::LISTING.is_live(step.era) {
         return;
     }
-    let (list, n) = ST.with_borrow_mut(|st| {
+    let (list, first, n) = ST.with_borrow_mut(|st| {
+        let first = st.rows.is_empty();
         if !step.rows.is_empty() {
             st.rows.extend(step.rows);
         }
-        (st.list, st.rows.len())
+        (st.list, first, st.rows.len())
     });
     const LVSICF_NOSCROLL: isize = 0x0002;
     put(list, LVM_SETITEMCOUNT, n, LVSICF_NOSCROLL);
+    unsafe {
+        if first && n > 0 || step.done { ui::measure_columns(ST.with_borrow(|st| st.main_list), true); } // made for an empty list
+        ui::status_dirty(h);
+    }
     if step.done {
         SEARCH_LIVE.store(false, Relaxed);
         let more = local_search_note(&step.q, step.cut, step.flipped);

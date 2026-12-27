@@ -23,13 +23,13 @@ The file manager, Recycle Bin and desktop. `main.rs` wires modules, re-exports s
 | `handlers/` | the big arms of the window procedure. |
 | `jobs/` | Background file jobs (`mod.rs`, `walk.rs`, `volume.rs`, `copy.rs`, `delete.rs`, `archive.rs`). |
 | `layouts/` | desktop icon history, manual checkpoints and undo restore. |
-| `listing/` | reading a folder into rows, sorting and grouping them; `reader.rs` reads away from the UI thread (`go` = browse to a folder, the 1.5 s poll), `load` reads at once. |
+| `listing/` | reading a folder into rows, sorting and grouping them; `reader.rs` reads away from the UI thread (`go` = browse to a folder, the 1.5 s poll), `load` reads at once; `local_form.rs` writes dates and decimals as Windows is set (`date_text` stays the plain form to compare). |
 | `main.rs` | module declarations, re-exports and `fn main()`. |
 | `main_helpers.rs` | `namespace_target`, `bin_wanted`, `focus_is_text_input`, `toggle_fullscreen`. |
 | `main_tests.rs` | unit tests moved out of `main.rs`. |
 | `menu/` | WinRust menu drawing on top of native, keyboard-accessible popup menus. |
 | `menus/` | the context menus and "open terminal here". |
-| `navigate/` | going to folders, the address bar, tabs and drive names. |
+| `navigate/` | going to folders, the address bar, tabs and drive names; `trail.rs` = Back / Forward, `missing.rs` = a folder that does not open (message) or is gone (nearest one above). |
 | `newfile/` | "New" submenu: registry ShellNew file types with their icons, plus "Shortcut…" (`shortcut.rs`, #1888) and "New file type…". |
 | `opening.rs` | a folder window from its creation to its first picture; what the picture does not need (drops, clipboard cue, shell registration, devices) comes after it. |
 | `openwith.rs` | "Open with…" (#667): Windows' picker when Explorer is the shell, else our own list of the file type's programs (`IAssocHandler`) and "Choose another app…". |
@@ -49,14 +49,14 @@ The file manager, Recycle Bin and desktop. `main.rs` wires modules, re-exports s
 | `startup.rs` | the command line and handing a folder to an open or the waiting window. |
 | `state.rs` | shared types (`Row`, `Hist`, `Tab`, `State`), constants (`MENU_*`, `BIN`) and TLS state. |
 | `thumbq.rs` | which picture of a folder is made next: on-screen rows first (pure, tested). |
-| `ui/` | window look and controls (`mod.rs`, `backdrop.rs`, `devices.rs`, `frame.rs`, `thumb_rename.rs`, `list_draw.rs`, `groups.rs`, `columns.rs`, `marquee.rs`, `list_proc.rs`, `layout.rs`, `paint.rs`, `status.rs`, `tips.rs`, `chrome.rs`, `nav_pins.rs`, `drives.rs`, `nav_layout.rs`, `nav_paint.rs`, `tests.rs`). |
-| `ui/glass_look.rs`, `picker/src/glass.rs` | the folder window's toolbar and row symbols, and the Open dialog, in the Glass style |
+| `ui/` | window look and controls (`mod.rs`, `backdrop.rs`, `devices.rs`, `frame.rs`, `thumb_rename.rs`, `list_draw.rs`, `groups.rs`, `columns.rs`, `marquee.rs`, `list_proc.rs`, `layout.rs`, `paint.rs`, `status.rs`, `tips.rs`, `chrome.rs`, `nav_pins.rs`, `drives.rs`, `nav_layout.rs`, `nav_paint.rs`, `tabstrip.rs` (tabs that scroll), `colfit.rs` (which columns fit whole; pure), `keyfocus.rs` (Tab key: toolbar, pane, list), `tests.rs`). |
+| `ui/glass_look.rs`, `picker/src/glass.rs` | the folder window's toolbar and row symbols, and the file dialog, in the Glass style |
 | `undo/` | Ctrl+Z / Ctrl+Y undo and redo of file operations. |
 | `viewmode.rs` | the named views (extra large, large, medium, small icons, details) and their menu. |
 | `wall.rs` | desktop wallpaper painting. |
 | `wndproc.rs` | main window procedure (`proc`). |
 | `zipx/` | Our own ZIP engine (`mod.rs`, `huffman.rs`, `deflate.rs`, `inflate.rs`, `write.rs`, `read.rs`). |
 
-`picker/src/` holds the file-only Open dialog: `lib.rs` (public API, `View`, `run`, `open`), `window.rs` (window procedure, layout, controls, navigation, shortcuts), `listing.rs`, `paint.rs` and `main.rs`.
+`picker/src/` holds the file dialog: `lib.rs` (public API, `Ask`, `View`, `open`), `run.rs` (message loop), `window.rs` (window procedure, layout, controls, shortcuts), `names.rs` (endings, masks, what a name would replace; pure), `listing.rs` and `paint.rs`. `picker/src/companion/` puts it in the place of Windows' dialogs in other programs: `mod.rs` (`rust-explorer --dialogs`, the listener), `identify.rs` (what a dialog asks for, by its controls), `veil.rs` (taking it off the screen and giving it back), `answer.rs` (`--dialog <window>`, one process per dialog: types the answer in and watches what becomes of it). rs-shell keeps the listener running (`common/src/dialogs.rs`). Anything unexpected must end in `veil::give_back`; test with `cargo test -p winrust-picker -- --ignored`.
 
 `late.txt` lists the functions whose libraries `build.rs` loads on first use instead of at every start: a new function of one of those libraries belongs there too.

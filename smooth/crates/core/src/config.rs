@@ -49,13 +49,17 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// Where the notifications of programs show up when they arrive: in the pill, or as cards in the top right corner.
+    NotesAt { Bar, Corner }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Pl, De });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -246,7 +250,9 @@ pub struct SearchCfg {
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
+    /// Whether new ones are shown as they arrive.
     pub in_pill: bool,
+    pub place: NotesAt,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -360,7 +366,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, place: NotesAt::Bar, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -456,6 +462,13 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notifications_stay_in_the_bar_until_told_otherwise() {
+        assert_eq!(Config::parse("").alerts.place, NotesAt::Bar);
+        let c = Config::parse("[alerts]\nplace = \"corner\"\nseconds = 10");
+        assert_eq!((c.alerts.place, c.alerts.seconds, c.alerts.in_pill), (NotesAt::Corner, 10, true));
+        assert!(toml::to_string_pretty(&c).unwrap().contains("place = \"corner\""));
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

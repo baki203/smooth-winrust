@@ -2,7 +2,7 @@
 //! process, keeps what it needed for that: some 7 MB and a few threads, for as long as he lives. So the copy is started
 //! when there is something to ask, and ends a few seconds after the last answer.
 use smooth_platform::image::Pixels;
-use smooth_platform::util::thread;
+use smooth_platform::util::{guarded, thread};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -28,35 +28,63 @@ pub struct Answer {
     pub pictures: Vec<Option<Pixels>>,
 }
 type Question = Vec<String>;
-type Reply = Box<dyn FnOnce(Answer) + Send>;
+/// Whom to tell. Whatever becomes of the question he hears of it, if only that there will be no answer (`None`).
+struct Reply(Option<Box<dyn FnOnce(Option<Answer>) + Send>>);
+impl Reply {
+    fn give(mut self, a: Answer) {
+        if let Some(tell) = self.0.take() {
+            tell(Some(a));
+        }
+    }
+}
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if let Some(tell) = self.0.take() {
+            tell(None);
+        }
+    }
+}
+/// What was asked, by its number, and when.
+type Waiting = Arc<Mutex<HashMap<u32, (Reply, Instant)>>>;
 type Line = Sender<(Question, Reply)>;
 
 #[derive(Clone)]
 pub struct Helper {
     work: fn(&[String]) -> Answer,
+    /// How long a question may take.
+    pub patience: Duration,
     /// To the thread that talks to the helper, while there is one.
     line: Arc<Mutex<Option<Line>>>,
 }
 impl Helper {
     /// `work` answers a question. It runs in the other process, and here only if that cannot be started.
     pub fn new(work: fn(&[String]) -> Answer) -> Helper {
-        Helper { work, line: Default::default() }
+        Helper { work, patience: HUNG, line: Default::default() }
     }
-    /// The answer arrives on another thread, and not at all if the helper came to grief over it.
-    pub fn ask(&self, question: Question, reply: impl FnOnce(Answer) + Send + 'static) {
+    /// The answer arrives on another thread; `None` if the helper came to grief over it, or takes too long.
+    pub fn ask(&self, question: Question, reply: impl FnOnce(Option<Answer>) + Send + 'static) {
         let mut line = self.line.lock().unwrap();
         let tx = line.get_or_insert_with(|| {
             let (tx, rx) = channel();
             let me = self.clone();
-            thread("helper", move || while let Some(first) = me.next(&rx) {
-                match start() {
-                    Some(child) => talk(child, first, &rx),
-                    None => first.1((me.work)(&first.0)),
+            thread("helper", move || {
+                let mut left = None;
+                while let Some(first) = left.take().or_else(|| me.next(&rx)) {
+                    match start() {
+                        Some(child) => left = talk(child, first, &rx, me.patience),
+                        None => first.1.give((me.work)(&first.0)),
+                    }
                 }
             });
             tx
         });
-        let _ = tx.send((question, Box::new(reply)));
+        let unsent = tx.send((question, Reply(Some(Box::new(reply)))));
+        // No thread, so nobody listens. The next one to ask tries again.
+        if unsent.is_err() {
+            *line = None;
+        }
+        drop(line);
+        drop(unsent);
     }
     /// Hangs up when there is nothing left to ask.
     fn next(&self, rx: &Receiver<(Question, Reply)>) -> Option<(Question, Reply)> {
@@ -74,52 +102,55 @@ fn start() -> Option<Child> {
     Command::new(exe).args([HELP, env!("CARGO_PKG_VERSION")]).stdin(Stdio::piped()).stdout(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()
 }
 
-/// Pass questions on until there are no more for a while.
-fn talk(mut child: Child, first: (Question, Reply), rx: &Receiver<(Question, Reply)>) {
-    let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else { return };
-    let waiting: Arc<Mutex<(HashMap<u32, Reply>, Instant)>> = Arc::new(Mutex::new((HashMap::new(), Instant::now())));
+/// Pass questions on until there are no more for a while. Returns one that came too late for this helper.
+fn talk(mut child: Child, first: (Question, Reply), rx: &Receiver<(Question, Reply)>, patience: Duration) -> Option<(Question, Reply)> {
+    let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else { return None };
+    let waiting = Waiting::default();
     let theirs = waiting.clone();
     thread("answers", move || {
         while let Some((n, b)) = read(&mut from) {
-            let reply = {
-                let mut w = theirs.lock().unwrap();
-                w.1 = Instant::now();
-                w.0.remove(&n)
-            };
-            if let (Some(reply), Some(a)) = (reply, unpack(&b)) {
-                reply(a);
+            let reply = theirs.lock().unwrap().remove(&n);
+            if let (Some((reply, _)), Some(a)) = (reply, unpack(&b)) {
+                reply.give(a);
             }
         }
         // It has ended. Nobody else is going to answer.
-        theirs.lock().unwrap().0.clear();
+        let lost = std::mem::take(&mut *theirs.lock().unwrap());
+        drop(lost);
     });
-    let (mut next, mut n) = (Some(first), 0);
+    let (mut next, mut n, mut left) = (Some(first), 0, None);
     loop {
         if let Some((question, reply)) = next.take() {
             n += 1;
-            waiting.lock().unwrap().0.insert(n, reply);
-            if write(&mut to, n, &pack(&Answer { words: question, pictures: vec![] })).is_err() {
+            let asked = Answer { words: question, pictures: vec![] };
+            waiting.lock().unwrap().insert(n, (reply, Instant::now()));
+            if write(&mut to, n, &pack(&asked)).is_err() {
+                // It ended some time ago, which has nothing to do with this question, unless it was the only one.
+                left = waiting.lock().unwrap().remove(&n).filter(|_| n > 1).map(|w| (asked.words, w.0));
                 break;
             }
         }
-        match rx.recv_timeout(STAY) {
+        let oldest = waiting.lock().unwrap().values().map(|w| w.1).min();
+        let time = oldest.map_or(STAY, |t| patience.saturating_sub(t.elapsed()).min(STAY));
+        match rx.recv_timeout(time) {
             Ok(q) => next = Some(q),
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                let w = waiting.lock().unwrap();
-                if w.0.is_empty() {
-                    break;
-                }
-                if w.1.elapsed() > HUNG {
-                    let _ = child.kill();
-                    break;
-                }
-            }
+            Err(RecvTimeoutError::Timeout) if oldest.is_none() => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Whatever it hangs on, it does not get away from it by itself.
+        if waiting.lock().unwrap().values().any(|w| w.1.elapsed() >= patience) {
+            let _ = child.kill();
+            left = next;
+            break;
         }
     }
     // Without questions it ends.
     drop(to);
     let _ = child.wait();
+    let lost = std::mem::take(&mut *waiting.lock().unwrap());
+    drop(lost);
+    left
 }
 
 /// The helper itself: answers until nobody asks any more.
@@ -137,7 +168,8 @@ pub fn serve(version: &str, work: fn(&[String]) -> Answer) {
             let _busy = busy;
             loop {
                 let Ok((n, q)) = rx.lock().unwrap().recv() else { return };
-                let a = pack(&work(&q));
+                // Nothing at all: it went wrong.
+                let a = guarded(|| work(&q)).map_or(vec![], |a| pack(&a));
                 if write(&mut *out.lock().unwrap(), n, &a).is_err() {
                     return;
                 }

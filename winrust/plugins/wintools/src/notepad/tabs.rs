@@ -1,31 +1,16 @@
 use super::codec::{Enc, MAX, decode, encode, nul_preview, write_atomic};
 use super::conflict::{Choice, compare_view, external_choice, read_only_view, reload};
-use super::session::{clear_session, enabled as session_enabled, persist_session, schedule_save};
+use super::session::{clear_session, enabled as session_enabled, persist_session, persist_soon, schedule_save, show, stop_timer};
+use super::{ends, fill};
 use super::state::*;
 use crate::{gui::*, richedit::*};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use winrust_common::{t, tf};
 
-/// Puts the text of a restored tab into its edit, the first time the tab is shown.
-fn fill(i: usize) {
-    let Some((d, wait)) = DOCS.with_borrow_mut(|all| { let d = all.get_mut(i)?; let w = d.wait.take()?; Some((d.clone(), w)) }) else { return };
-    let e = d.edit as HWND;
-    let dirty = modified(e);
-    let before = RESTORING.replace(true); // filling is not editing
-    match &wait {
-        Wait::Text(s) => set_text(e, s),
-        Wait::Disk => if let Some((s, _)) = d.disk.as_deref().and_then(decode) { set_text(e, &s) },
-    }
-    RESTORING.set(before);
-    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
-    send(e, EM_SETMODIFY, dirty as usize, 0);
-    DOCS.with_borrow_mut(|all| if let Some(x) = all.iter_mut().find(|x| x.edit == d.edit) { x.text_id = d.text_id; });
-}
-
 pub(super) fn switch(i: usize) {
     CUR.set(i);
-    fill(i);
+    show(i);
     reveal(i);
     layout();
     for (k, d) in DOCS.with_borrow(Clone::clone).iter().enumerate() {
@@ -81,7 +66,7 @@ pub(super) fn close_tab() {
     }
     if DOCS.with_borrow(Vec::len) == 1 {
         if OWNS_SESSION.get() {
-            unsafe { KillTimer(main_h(), SAVE_TIMER) };
+            stop_timer();
             clear_session();
         }
         unsafe { DestroyWindow(main_h()) };
@@ -96,17 +81,13 @@ pub(super) fn close_tab() {
         DestroyWindow(d.tab as HWND);
     }
     switch(cur);
-    unsafe { KillTimer(main_h(), SAVE_TIMER) };
-    persist_session();
+    persist_soon();
 }
 
 pub(super) fn close_all() {
-    if OWNS_SESSION.get() && session_enabled() {
-        unsafe { KillTimer(main_h(), SAVE_TIMER) };
-        if persist_session() {
-            unsafe { DestroyWindow(main_h()) };
-            return;
-        }
+    if OWNS_SESSION.get() && session_enabled() && persist_session() {
+        unsafe { DestroyWindow(main_h()) };
+        return;
     }
     for i in 0..DOCS.with_borrow(Vec::len) {
         if modified(DOCS.with_borrow(|d| d[i].edit) as HWND) {
@@ -122,6 +103,7 @@ pub(super) fn close_all() {
 pub(super) fn save(ask: bool) -> bool {
     let main = main_h();
     let mut d = doc();
+    let opened = d.disk.clone();
     let picked = ask || d.path.is_none();
     if picked {
         let initial = d.path.as_ref().map_or(String::new(), |p| p.display().to_string());
@@ -136,10 +118,7 @@ pub(super) fn save(ask: bool) -> bool {
                     Choice::Cancel => return false,
                     Choice::Reload => {
                         let ok = reload(&mut d, on_disk);
-                        if ok {
-                            unsafe { KillTimer(main_h(), SAVE_TIMER) };
-                            persist_session();
-                        }
+                        if ok { persist_soon(); }
                         return ok;
                     }
                     Choice::Compare => {
@@ -162,8 +141,11 @@ pub(super) fn save(ask: bool) -> bool {
         }
     }
     let mut s = text(d.edit as HWND).replace("\r\n", "\n").replace('\r', "\n");
-    if !d.lf {
-        s = s.replace('\n', "\r\n");
+    // a file with several kinds of line ends keeps them, line by line
+    match opened.as_deref().and_then(decode).and_then(|(old, _)| ends::keep(&old, &s)) {
+        Some(kept) => s = kept,
+        None if !d.lf => s = s.replace('\n', "\r\n"),
+        None => {}
     }
     let bytes = match encode(&s, d.enc) {
         Some(b) => b,
@@ -186,8 +168,7 @@ pub(super) fn save(ask: bool) -> bool {
     DOCS.with_borrow_mut(|all| all[CUR.get()] = d);
     send(e, EM_SETMODIFY, 0, 0);
     titles();
-    unsafe { KillTimer(main_h(), SAVE_TIMER) };
-    persist_session();
+    persist_soon();
     true
 }
 
@@ -264,7 +245,7 @@ pub(super) fn open(p: PathBuf) {
     if let Some(i) = tab_of(&p) {
         return switch(i);
     }
-    let read = std::fs::metadata(&p).and_then(|m| if m.len() > MAX { Err(std::io::Error::other("> 50 MB")) } else { std::fs::read(&p) });
+    let read = std::fs::metadata(&p).and_then(|m| if m.len() > MAX { Err(std::io::Error::other(t!("файл больше 50 МБ", "the file is larger than 50 MB", tw: "檔案大於 50 MB", uk: "файл більший за 50 МБ", es: "el archivo supera los 50 MB", de: "Die Datei ist größer als 50 MB"))) } else { std::fs::read(&p) });
     let bytes = match read {
         Ok(b) => b,
         Err(e) => return info(main, &format!("{}: {e}", p.display())),
@@ -283,15 +264,15 @@ pub(super) fn open(p: PathBuf) {
     }
     let e = edit();
     let lf = s.contains('\n') && !s.contains("\r\n");
-    set_text(e, &s);
+    fill::whole(e, &s);
     send(e, EM_EMPTYUNDOBUFFER, 0, 0);
     send(e, EM_SETMODIFY, 0, 0);
-    unsafe { KillTimer(main_h(), SAVE_TIMER) };
+    stop_timer();
     DOCS.with_borrow_mut(|all| {
         let d = &mut all[CUR.get()];
         (d.path, d.enc, d.lf, d.disk, d.text_id, d.base_id) = (Some(p), enc, lf, Some(bytes.into()), 0, 0);
     });
     titles();
-    persist_session();
+    persist_soon();
 }
 

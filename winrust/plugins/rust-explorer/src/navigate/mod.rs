@@ -7,17 +7,6 @@ use super::*;
 
 const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
 
-/// Back / forward along the visited-folder trail.
-pub(super) fn nav(h: HWND, back: bool) {
-    let to = ST.with_borrow_mut(|st| if back { st.hist.back() } else { st.hist.forward() });
-    if let Some(p) = to {
-        NAV.store(true, Relaxed);
-        go(h, p.clone());
-        NAV.store(false, Relaxed);
-        scrolls::restore(&p); // a folder still being read: `reader::opened` does it
-    }
-}
-
 mod scrolls;
 pub(super) use scrolls::{remember_scroll, restore as restore_scroll};
 
@@ -275,10 +264,14 @@ pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
 
 
 mod closed;
+mod missing;
 mod tabs;
+mod trail;
 mod view;
 pub(super) use closed::{Closed, tab_put_back, tab_reopen};
+pub(super) use missing::{Missing, cannot_open, is_gone, nearest_above, open_failed_text, why};
 pub(super) use tabs::{parse_tab_move, tab_close, tab_close_at, tab_detach, tab_drop_index, tab_give, tab_insert, tab_move, tab_new, tab_open, tab_select};
+pub(super) use trail::{leave_search, nav, not_opened};
 pub(super) use view::{apply_folder_view, replace_normal_imagelist, set_thumb_size, set_thumbs, toggle_compact, toggle_view, zoom};
 
 #[cfg(test)]

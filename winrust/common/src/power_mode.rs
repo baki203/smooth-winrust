@@ -58,7 +58,7 @@ pub fn chosen() -> Option<Mode> {
 }
 
 /// The mode Windows really runs in, which something else than the user's choice may decide.
-/// None where Windows has no such setting, Some(None) for an unknown overlay.
+/// None where Windows has no such setting, Some(None) for an unknown overlay. Takes 130 ms each time: not on a window's thread.
 pub fn in_force() -> Option<Option<Mode>> {
     read(b"PowerGetEffectiveOverlayScheme\0").or_else(|| read(b"PowerGetActualOverlayScheme\0")).map(|g| Mode::of(&g))
 }

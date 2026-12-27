@@ -60,7 +60,7 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
         src.GetSize(&mut w, &mut h)?;
         if w as u64 * h as u64 > MAX_PIXELS {
             // the release build aborts on a failed allocation: refuse instead
-            return Err(Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
+            return Err(Error::new(windows::Win32::Foundation::E_OUTOFMEMORY, winrust_common::t!("в нём больше 250 мегапикселей", "it has more than 250 megapixels", tw: "超過 2.5 億像素", uk: "у ньому понад 250 мегапікселів", es: "tiene más de 250 megapíxeles", de: "Es hat mehr als 250 Megapixel")));
         }
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         src.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;

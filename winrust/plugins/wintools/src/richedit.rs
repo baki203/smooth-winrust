@@ -11,15 +11,21 @@ pub const EM_FORMATRANGE: u32 = WM_USER + 57;
 pub const EM_SETBKGNDCOLOR: u32 = WM_USER + 67;
 pub const EM_SETCHARFORMAT: u32 = WM_USER + 68;
 pub const EM_SETEVENTMASK: u32 = WM_USER + 69;
+pub const EM_GETOLEINTERFACE: u32 = WM_USER + 60;
+pub const EM_GETTEXTRANGE: u32 = WM_USER + 75;
 pub const EM_SETUNDOLIMIT: u32 = WM_USER + 82;
 pub const EM_REDO: u32 = WM_USER + 84;
 pub const EM_SETTEXTMODE: u32 = WM_USER + 89;
 pub const EM_GETTEXTLENGTHEX: u32 = WM_USER + 95;
+pub const EM_SETLANGOPTIONS: u32 = WM_USER + 120;
+pub const EM_GETLANGOPTIONS: u32 = WM_USER + 121;
 pub const EM_FINDTEXTEXW: u32 = WM_USER + 124;
 pub const EM_GETSCROLLPOS: u32 = WM_USER + 221;
 pub const EM_SETSCROLLPOS: u32 = WM_USER + 222;
 pub const EM_SETZOOM: u32 = WM_USER + 225;
 pub const TM_PLAINTEXT: u32 = 1;
+/// It looks for a font that has what is typed.
+pub const IMF_AUTOFONT: isize = 2;
 pub const ENM_CHANGE: u32 = 1;
 pub const ENM_SELCHANGE: u32 = 0x8_0000;
 /// EN_SELCHANGE, sent as WM_NOTIFY.
@@ -35,6 +41,12 @@ pub const GTL_NUMCHARS: u32 = 8;
 pub struct CHARRANGE {
     pub cpMin: i32,
     pub cpMax: i32,
+}
+
+#[repr(C)]
+pub struct TEXTRANGEW {
+    pub chrg: CHARRANGE,
+    pub lpstrText: *mut u16,
 }
 
 #[repr(C)]

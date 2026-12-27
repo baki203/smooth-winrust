@@ -1,6 +1,7 @@
 //! Standard, scientific, programmer and unit converter modes, with history and memory.
 use crate::gui::*;
 mod eval;
+mod input;
 mod num;
 mod ui;
 
@@ -39,6 +40,8 @@ mod tests {
         }
         assert!(["1<<64", "0x10000000000000000", "5 mod 0", "2^64 and 1"].iter().all(|s| calc_with(s, false).is_none()));
         assert_eq!(calc_with("1,000+1", true).unwrap().show(), "2");
+        assert_eq!(calc_with("1.234,56+1.000", true).unwrap().show(), "2234.56");
+        assert_eq!(calc_with("3.500*2", true).unwrap().show(), "7000");
         assert!(calc_with("-1", false).unwrap().bases().starts_with("HEX  FFFFFFFFFFFFFFFF\r\nDEC  -1\r\n"));
     }
 

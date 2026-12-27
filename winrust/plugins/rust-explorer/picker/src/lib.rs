@@ -1,8 +1,12 @@
-//! WinRust's file-only Open dialog. The caller keeps its original picker as a fallback.
+//! WinRust's file dialog: Open for our own programs, which keep their original picker as a fallback, and Open, Save and
+//! Select folder in place of the dialogs of other programs (`companion`).
 #![allow(unsafe_op_in_unsafe_fn)]
+pub mod companion;
 mod listing;
+mod names;
 mod paint;
 mod glass;
+mod run;
 
 use std::{cell::RefCell, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
@@ -23,25 +27,50 @@ pub(crate) const TYPES: i32 = 1005;
 pub(crate) const STATUS: i32 = 1006;
 pub(crate) const NATIVE: i32 = 1007;
 pub(crate) const BACK: i32 = 1008;
+pub(crate) const NEW: i32 = 1009;
 pub(crate) const PLACE: i32 = 1010;
+pub(crate) const NEWNAME: i32 = 1020; // the field for the name of a new folder, there while one is made
 pub(crate) const CLASS: &str = "WinRust.OpenPicker";
 
 pub(crate) fn w(text: &str) -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode { Open, Save, Folder }
+
+/// What a dialog asks for.
+pub(crate) struct Ask {
+    pub(crate) mode: Mode,
+    pub(crate) title: String,
+    pub(crate) folder: Option<PathBuf>,
+    /// The file types and their masks, and the one chosen.
+    pub(crate) types: Vec<(String, String)>,
+    pub(crate) kind: usize,
+    pub(crate) name: String,
+    /// The dialog of another program this one stands in for, else null.
+    pub(crate) host: HWND,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Choice {
     File(PathBuf),
+    /// Several, only in place of another program's dialog.
+    Files(Vec<PathBuf>),
+    /// Save as this file, and the user agreed to replace it.
+    Replace(PathBuf),
     Cancel,
     Windows,
 }
 
 pub(crate) struct View {
+    pub(crate) mode: Mode,
+    pub(crate) many: bool,
     pub(crate) dpi: i32,
     pub(crate) font: HFONT,
     pub(crate) glyphs: HFONT,
     pub(crate) surface: HBRUSH,
     pub(crate) rows: RefCell<Vec<listing::Row>>,
-    pub(crate) visible: RefCell<Vec<usize>>,}
+    pub(crate) visible: RefCell<Vec<usize>>,
+}
 
 impl View {
     fn px(&self, x: i32) -> i32 { (x*self.dpi+48)/96 }
@@ -59,143 +88,18 @@ impl Drop for View {
 
 
 mod window;
-pub use window::named_folder;
 use window::*;
-
-unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWND) -> Choice {
-    let Ok(reader)=listing::Reader::new(h as isize) else { return Choice::Windows };
-    let control=|id| GetDlgItem(h,id);
-    let set=|id,s:&str| {
-        SetDlgItemTextW(h,id,w(s).as_ptr());
-        if id==STATUS { glass::status_changed(h); }
-    };
-    let load=|path:PathBuf,accept:bool| {
-        if path.as_os_str().is_empty() { return false; }
-        set(STATUS,t!("Загрузка…","Loading…",ja:"読み込み中…",pt:"Carregando…",zh:"加载中…", es: "Cargando…", de: "Wird geladen…",tw:"載入中…", uk: "Завантаження…"));
-        EnableWindow(control(LIST),0);
-        reader.request(path,accept)
-    };
-    let mut history=Vec::<PathBuf>::new();
-    let mut current=PathBuf::new();
-    let mut back=false;
-    if !load(folder,false) { return Choice::Windows; }
-    if !host.is_null() {
-        // A second native Show can arrive while we are creating the controls.
-        if IsWindowVisible(host)!=0 {
-            let start=std::time::Instant::now();
-            if ShowWindowAsync(host,SW_HIDE)==0 { return Choice::Windows; }
-            while IsWindowVisible(host)!=0 {
-                if start.elapsed().as_millis()>=100 { return Choice::Windows; }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-        }
-        if IsWindow(host)==0 || SetTimer(h,1,500,None)==0 { return Choice::Windows; }
-    }
-    winrust_common::glass::appear(h,SW_SHOWNORMAL);
-    SetForegroundWindow(h);
-    SetFocus(control(NAME));
-    let mut m=MSG::default();
-    while IsWindow(h)!=0 {
-        let result=GetMessageW(&mut m,null_mut(),0,0);
-        if result <= 0 {
-            if result==0 { PostQuitMessage(m.wParam as i32); return Choice::Windows; }
-            return Choice::Cancel;
-        }
-        if m.hwnd==h && m.message==READY {
-            let Some(answer)=reader.next() else { continue };
-            EnableWindow(control(LIST),1);
-            match answer {
-                listing::Result::File(p)=>return Choice::File(p),
-                listing::Result::Folder(p,rows)=>{
-                    if back { history.pop(); }
-                    else if !current.as_os_str().is_empty() && current!=p { history.push(current); }
-                    current=p;
-                    set(LOCATION,&current.to_string_lossy());
-                    set(NAME,"");
-                    if GetWindowTextLengthW(control(QUERY))>0 { set(QUERY,""); }
-                    *v.rows.borrow_mut()=rows;
-                    refresh(h,v,filters);
-                    EnableWindow(control(BACK),!history.is_empty() as _);
-                }
-                listing::Result::Failed=>{
-                    if current.as_os_str().is_empty() { return Choice::Windows; }
-                    set(LOCATION,&current.to_string_lossy());
-                    set(STATUS,t!("Файл или папка недоступны","File or folder unavailable",ja:"ファイルまたはフォルダーが利用できません",pt:"Arquivo ou pasta indisponível",zh:"文件或文件夹不可用", es: "Archivo o carpeta no disponible", de: "Datei oder Ordner nicht verfügbar",tw:"檔案或資料夾無法使用", uk: "Файл або тека недоступні"));
-                }
-            }
-            back=false;
-            continue;
-        }
-        let key=(m.message==WM_KEYDOWN || m.message==WM_SYSKEYDOWN) && (m.hwnd==h || IsChild(h,m.hwnd)!=0);
-        let action=if m.message==ACTION && m.hwnd==h {
-            Some(((m.wParam & 0xffff) as i32,(m.wParam>>16) as u32))
-        } else if key && m.hwnd != control(TYPES) {
-            let vk=m.wParam as u32;
-            let mods=winrust_common::shortcuts::current_mods();
-            let on_list=m.hwnd==control(LIST);
-            match m.wParam as u16 {
-                VK_ESCAPE=>Some((IDCANCEL,0)),
-                VK_RETURN if m.lParam & (1<<30)!=0=>continue,
-                VK_RETURN if m.hwnd==control(LOCATION)=>Some((LOCATION,0)),
-                VK_RETURN if on_list=>Some((LIST,LBN_DBLCLK)),
-                VK_RETURN if matches!(GetDlgCtrlID(m.hwnd),BACK|UP|NATIVE|IDCANCEL|1010..=1014)=>Some((GetDlgCtrlID(m.hwnd),0)),
-                VK_RETURN=>Some((IDOK,0)),
-                _=>match picker_shortcut(&winrust_common::shortcuts::snapshot(), vk, mods, on_list) {
-                    Some(PickerKey::Up)=>Some((UP,0)),
-                    Some(PickerKey::Refresh)=>Some((LOCATION,0)),
-                    k @ Some(PickerKey::Address | PickerKey::Search)=>{
-                        let c=control(if k==Some(PickerKey::Address) { LOCATION } else { QUERY });
-                        SetFocus(c);SendMessageW(c,EM_SETSEL,0,-1);continue;
-                    }
-                    None=>None,
-                },
-            }
-        } else { None };
-        if let Some((id,event))=action {
-            let path=match id {
-                IDCANCEL=>return Choice::Cancel,
-                NATIVE=>return Choice::Windows,
-                QUERY if event==EN_CHANGE => { refresh(h,v,filters);continue; }
-                TYPES if event==CBN_SELCHANGE => { refresh(h,v,filters);continue; }
-                LIST if event==LBN_SELCHANGE || event==LBN_DBLCLK=>{
-                    let idx=SendMessageW(control(LIST),LB_GETCURSEL,0,0) as usize;
-                    let Some(&i)=v.visible.borrow().get(idx) else { continue };
-                    let p=current.join(&v.rows.borrow()[i].name);
-                    if event==LBN_SELCHANGE { set(NAME,&v.rows.borrow()[i].name);continue; }
-                    Some((p,true))
-                }
-                BACK=>history.last().cloned().map(|p|(p,false)),
-                UP=>current.parent().map(|p|(p.to_owned(),false)),
-                1010..=1014=>Some((place(id-PLACE),false)),
-                LOCATION|IDOK if event==0=>{
-                    let value=text(control(if id==IDOK { NAME }else{ LOCATION }));
-                    let target=value.trim().trim_matches('"');
-                    if target.is_empty() || current.as_os_str().is_empty() { continue; }
-                    Some((current.join(target),id==IDOK))
-                }
-                _=>None,
-            };
-            if let Some((path,accept))=path {
-                back=id==BACK;
-                if !load(path,accept) { return Choice::Windows; }
-            }
-        } else {
-            if m.message==WM_TIMER && !host.is_null() && (IsWindow(host)==0 || IsWindowVisible(host)!=0) { return Choice::Windows; }
-            if IsDialogMessageW(h,&m)==0 { TranslateMessage(&m);DispatchMessageW(&m); }
-        }
-    }
-    Choice::Windows
-}
+use run::run;
 
 /// Keep the last folder in this UI thread only. Do not feed an explicit switch
 /// to the Windows dialog back into the companion.
 pub fn choose(owner: HWND, spec: &str, fallback: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     thread_local! { static LAST: RefCell<Option<PathBuf>> = const { RefCell::new(None) }; }
     let start=LAST.with_borrow(Clone::clone);
-    let file=match open(owner,start.as_deref(),spec,false) {
+    let file=match open(owner,start.as_deref(),spec) {
         Choice::Cancel=>return None,
-        Choice::File(path)=>path,
-        Choice::Windows=>{
+        Choice::File(path) | Choice::Replace(path)=>path,
+        Choice::Windows | Choice::Files(_)=>{
             let prop=windows_sys::core::w!("WinRust.DirectPicker");
             let marked=!owner.is_null() && unsafe { SetPropW(owner,prop,owner) }!=0;
             let file=fallback();
@@ -221,46 +125,56 @@ unsafe fn owner_dpi(owner: HWND) -> i32 {
     dpi.max(96)
 }
 
-/// A local dialog disables its owner for the modal loop. For a foreign dialog the
-/// host stays enabled but hidden while the companion owns the interaction.
-pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> Choice {
-    let filters=listing::filters(spec);
-    if filters.is_empty() { return Choice::Windows; }
+pub fn open(owner: HWND, folder: Option<&Path>, spec: &str) -> Choice {
+    let types=listing::filters(spec).into_iter().map(|(a,b)|(a.into(),b.into())).collect();
+    let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir", de: "Öffnen",tw:"開啟", uk: "Відкрити"));
+    show(owner,&Ask { mode:Mode::Open,title,folder:folder.map(Path::to_owned),types,kind:0,name:String::new(),host:null_mut() }).0
+}
+
+/// Shows the dialog until there is an answer; also says which file type was chosen then.
+/// A local dialog disables its owner for the modal loop. A dialog of another program stays enabled but hidden.
+pub(crate) fn show(owner: HWND, ask: &Ask) -> (Choice, usize) {
+    const WINDOWS: (Choice, usize) = (Choice::Windows,0);
+    if ask.types.is_empty() && ask.mode!=Mode::Folder { return WINDOWS; }
+    let external=!ask.host.is_null();
     unsafe {
         let instance=GetModuleHandleW(null());
         let class=w(CLASS);
         let wc=WNDCLASSW { lpfnWndProc:Some(wnd),hInstance:instance,lpszClassName:class.as_ptr(),
             hCursor:LoadCursorW(null_mut(),IDC_ARROW), ..Default::default() };
-        if RegisterClassW(&wc)==0 && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS { return Choice::Windows; }
+        if RegisterClassW(&wc)==0 && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS { return WINDOWS; }
         let mut area=MONITORINFO { cbSize:size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST), &mut area)==0 { return Choice::Windows; }
+        if GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST), &mut area)==0 { return WINDOWS; }
         let r=area.rcWork;
         let dpi=owner_dpi(owner);
         let (wide,high)=if winrust_common::style::frosted() {(960,640)} else {(860,570)};
         let width=(wide*dpi/96).min(r.right-r.left);
         let height=(high*dpi/96).min(r.bottom-r.top);
-        let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开", es: "Abrir", de: "Öffnen",tw:"開啟", uk: "Відкрити"));
         // Cross-process ownership attaches the input queues. Keep the host free
         // to process its hide request and its own validation messages.
-        let (parent,host)=if external { (null_mut(),owner) } else { (owner,null_mut()) };
-        let h=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,class.as_ptr(),w(&title).as_ptr(),
+        // A hidden owner of our own keeps the dialog off the taskbar, where the host's was not either.
+        let shy=if external { CreateWindowExW(0,windows_sys::core::w!("STATIC"),null(),WS_POPUP,0,0,0,0,null_mut(),null_mut(),instance,null()) } else { null_mut() };
+        let parent=if external { shy } else { owner };
+        let h=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,class.as_ptr(),w(&ask.title).as_ptr(),
             WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN,(r.left+r.right-width)/2,(r.top+r.bottom-height)/2,width,height,parent,null_mut(),instance,null());
-        if h.is_null() { return Choice::Windows; }
+        if h.is_null() { return WINDOWS; }
         let font=|face:&str| CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0,w(face).as_ptr());
-        let view=View { dpi,font:font(ui_face()),glyphs:font(icon_face()),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),visible:RefCell::default() };
+        let view=View { mode:ask.mode,many:external && ask.mode==Mode::Open,dpi,font:font(ui_face()),glyphs:font(icon_face()),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),visible:RefCell::default() };
         let dark=(!style().light()) as i32;
         DwmSetWindowAttribute(h,20,&dark as *const _ as _,4);
         SetWindowLongPtrW(h,GWLP_USERDATA,&view as *const _ as _);
         let disable=!external && !owner.is_null() && IsWindowEnabled(owner)!=0;
         if disable { EnableWindow(owner,0); }
         glass::adopt(h);
-        let result=if controls(h,&view,&filters) {
-            run(h,&view,folder.map_or_else(home,Path::to_path_buf),&filters,host)
-        } else { Choice::Windows };
+        let result=if controls(h,&view,ask) { run(h,&view,ask) } else { Choice::Windows };
+        let kind=SendDlgItemMessageW(h,TYPES,CB_GETCURSEL,0,0).max(0) as usize;
+        // while the foreground is ours it can be given back
+        if external && GetForegroundWindow()==h { SetForegroundWindow(GetWindow(ask.host,GW_OWNER)); }
         if disable { EnableWindow(owner,1); }
         if IsWindow(h)!=0 { DestroyWindow(h); }
-        if !parent.is_null() && IsWindow(parent)!=0 { SetActiveWindow(parent); }
-        result
+        if external { DestroyWindow(shy); }
+        else if !parent.is_null() && IsWindow(parent)!=0 { SetActiveWindow(parent); }
+        (result,kind)
     }
 }
 

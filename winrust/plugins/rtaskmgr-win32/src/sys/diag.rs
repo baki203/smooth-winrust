@@ -78,6 +78,31 @@ pub fn totals(s: &Spi) -> CpuTimes {
     (s.kernel + s.user, s.dpc, s.interrupt)
 }
 
+/// Memory in RAM that belongs to each process alone, as Windows' own Task Manager shows it: a browser's 30 processes share the
+/// same files, and their full working sets would count those 30 times. One question for all of them, none is opened.
+pub fn private_sets() -> HashMap<u32, u64> {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformation(class: u32, info: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    }
+    let (mut buf, mut need) = (vec![0u64; 128 * 1024], 0u32); // 1 MB; u64 keeps it aligned
+    for _ in 0..4 {
+        let st = unsafe { NtQuerySystemInformation(5 /*SystemProcessInformation*/, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut need) };
+        if st == 0 { break; }
+        if st != 0xC000_0004_u32 as i32 { return HashMap::new(); }
+        buf = vec![0; need as usize / 8 + 16 * 1024]; // processes may have come in between
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) };
+    let (mut out, mut at) = (HashMap::new(), 0usize);
+    // NextEntryOffset at 0, WorkingSetPrivateSize at 8, UniqueProcessId at 80
+    while let Some(e) = bytes.get(at..at + 88) {
+        let n = |i: usize| u64::from_ne_bytes(e[i..i + 8].try_into().unwrap());
+        out.insert(n(80) as u32, n(8));
+        match n(0) as u32 { 0 => break, next => at += next as usize }
+    }
+    out
+}
+
 #[cfg(test)]
 pub fn cpu_times() -> Option<CpuTimes> {
     let mut buf = vec![];
@@ -162,3 +187,13 @@ mod diag_tests {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn the_own_memory_of_every_process_is_known() {
+    let all = private_sets();
+    let me = all[&std::process::id()];
+    assert!(all.len() > 20 && me > 500_000 && me < 2_000_000_000, "{} {me}", all.len());
+    let more = std::hint::black_box(vec![7u8; 64 << 20]);
+    assert!(private_sets()[&std::process::id()] >= me + (40 << 20), "it grows with what is written");
+    drop(more);
+}

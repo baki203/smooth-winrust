@@ -447,7 +447,11 @@ thread_local! {
 
 /// Watch for what the shell hook does not report. Costs nothing while nothing happens.
 pub fn watch(post: Post<Change>) {
+    // Called by Windows, where a panic would end the whole program.
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+        crate::util::guarded(|| news(ev, h, obj, child));
+    }
+    fn news(ev: u32, h: HWND, obj: i32, child: i32) {
         if obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
             return;
         }

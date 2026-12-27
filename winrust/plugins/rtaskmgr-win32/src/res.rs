@@ -5,7 +5,6 @@ use std::{
     sync::{mpsc, Arc, Mutex},
 };
 use winapi::um::{
-    shellapi::ExtractIconExW,
     winver::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
 };
 
@@ -28,6 +27,21 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Icon `index` of a file, in the size the list draws it: scaled ones are blurred.
+unsafe fn icon(file: &[u16], index: i32) -> isize {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrivateExtractIconsW(file: *const u16, index: i32, w: i32, h: i32, icons: *mut *mut std::ffi::c_void, ids: *mut u32, count: u32, flags: u32) -> u32;
+        fn GetDpiForSystem() -> u32;
+    }
+    unsafe {
+        let size = if winrust_common::style::frosted() { 20 } else { 16 } * GetDpiForSystem().max(96) as i32 / 96;
+        let (mut icon, mut id) = (null_mut(), 0);
+        let n = PrivateExtractIconsW(file.as_ptr(), index, size, size, &mut icon, &mut id, 1, 0);
+        if n == 0 || n == u32::MAX { 0 } else { icon as isize }
+    }
+}
+
 unsafe fn version_string(buf: &[u8], lang: &str, key: &str) -> Option<String> {
     let q = wide(&format!(r"\StringFileInfo\{lang}\{key}"));
     let (mut p, mut len) = (null_mut(), 0u32);
@@ -44,10 +58,7 @@ fn load(path: &str) -> Res {
     let mut r = Res::default();
     let w = wide(path);
     unsafe {
-        let mut small = null_mut();
-        if ExtractIconExW(w.as_ptr(), 0, null_mut(), &mut small, 1) > 0 {
-            r.icon = small as isize;
-        }
+        r.icon = icon(&w, 0);
         let mut h = 0u32;
         let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut h);
         if size > 0 {
@@ -102,9 +113,7 @@ impl ResCache {
             }
         });
         let generic_icon = unsafe {
-            let mut small = null_mut();
-            let w = wide("shell32.dll");
-            if ExtractIconExW(w.as_ptr(), 2, null_mut(), &mut small, 1) > 0 { small as isize } else { 0 } // значок 2 — «приложение»
+            icon(&wide(r"C:\Windows\System32\shell32.dll"), 2) // значок 2 — «приложение»
         };
         Self { map, tx, generic_icon }
     }

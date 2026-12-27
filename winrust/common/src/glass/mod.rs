@@ -104,21 +104,26 @@ pub(crate) fn floats(h: HWND) -> bool {
 #[allow(unused_variables)]
 pub(crate) fn line_around(h: HWND, r: RECT, radius: i32, color: u32) -> bool {
     #[cfg(feature = "glass")]
-    return line::around(h, r, radius, color);
+    {
+        let done = line::around(h, r, radius, color);
+        if done { if let Some(l) = line::of(h) { grip::over(h, &r, radius, l); } } // the region takes the frame's own clear strip away
+        done
+    }
     #[cfg(not(feature = "glass"))]
     false
 }
 
+/// Only the strip to take the size by, for a window of another program that keeps the corners Windows gives it.
 #[allow(unused_variables)]
-pub(crate) fn line_front(h: HWND) {
+pub(crate) fn grip_around(h: HWND, r: RECT, radius: i32) {
     #[cfg(feature = "glass")]
-    line::front(h);
+    grip::over(h, &r, radius, grip::right_above(h, grip::is));
 }
 
 #[allow(unused_variables)]
 pub(crate) fn line_gone(h: HWND) {
     #[cfg(feature = "glass")]
-    line::gone(h);
+    { line::gone(h); grip::lift(h); }
 }
 
 /// Snapped to an edge or a corner of the screen (user32's IsWindowArranged, there since Windows 10 1903).

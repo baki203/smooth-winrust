@@ -1,6 +1,7 @@
 use super::codec::replace_all;
 use super::print::print;
-use super::session::{enabled as session_enabled, on_session_sync, persist_session, schedule_save, toggle_restore_session};
+use super::fill;
+use super::session::{enabled as session_enabled, on_session_sync, persist_session, persist_soon, schedule_save, toggle_restore_session};
 use super::state::*;
 use super::tabs::{WM_SHOW_ME, close_all, close_tab, new_tab, open, open_request, save, switch};
 use crate::{gui::*, richedit::*};
@@ -59,7 +60,7 @@ pub(super) fn replace() {
     if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?", tw: "要取代 {n} 個符合項目嗎？", uk: "Замінити збігів: {n}?", es: "¿Reemplazar las {n} coincidencias?", de: "{n} Treffer ersetzen?")) {
         // one replacement of everything, so one Ctrl+Z takes it all back
         send(e, EM_SETSEL, 0, -1);
-        send(e, EM_REPLACESEL, 1, w(&new).as_ptr() as isize);
+        fill::selection(e, &new);
         titles();
     }
 }
@@ -133,6 +134,9 @@ pub(super) fn command(id: usize) {
             send(edit(), EM_REDO, 0, 0);
         }
         13 => replace(),
+        20 => { send(edit(), WM_CUT, 0, 0); }
+        21 => { send(edit(), WM_COPY, 0, 0); }
+        22 => fill::paste(main_h(), edit()),
         14 => choose_font(),
         15 => zoom(10),
         16 => zoom(-10),
@@ -158,7 +162,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             unsafe { SetPropW(h, w("wr-strip").as_ptr(), 1 as HANDLE) };
             menu(h, &[
                 (t!("Файл", "File", tw: "檔案", uk: "Файл", es: "Archivo", de: "Datei"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N", tw: "新增索引標籤\tCtrl+N", uk: "Нова вкладка\tCtrl+N", es: "Nueva pestaña\tCtrl+N", de: "Neuer Tab\tStrg+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O", tw: "開啟…\tCtrl+O", uk: "Відкрити…\tCtrl+O", es: "Abrir…\tCtrl+O", de: "Öffnen…\tStrg+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S", tw: "儲存\tCtrl+S", uk: "Зберегти\tCtrl+S", es: "Guardar\tCtrl+S", de: "Speichern\tStrg+S")), (4, t!("Сохранить как…", "Save as…", tw: "另存新檔…", uk: "Зберегти як…", es: "Guardar como…", de: "Speichern unter…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P", tw: "列印…\tCtrl+P", uk: "Друк…\tCtrl+P", es: "Imprimir…\tCtrl+P", de: "Drucken…\tStrg+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W", tw: "關閉索引標籤\tCtrl+W", uk: "Закрити вкладку\tCtrl+W", es: "Cerrar pestaña\tCtrl+W", de: "Tab schließen\tStrg+W")), (5, t!("Выход", "Exit", tw: "結束", uk: "Вихід", es: "Salir", de: "Beenden"))]),
-                (t!("Правка", "Edit", tw: "編輯", uk: "Редагування", es: "Editar", de: "Bearbeiten"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", tw: "復原\tCtrl+Z", uk: "Скасувати\tCtrl+Z", es: "Deshacer\tCtrl+Z", de: "Rückgängig\tStrg+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y", tw: "重做\tCtrl+Y", uk: "Повторити\tCtrl+Y", es: "Rehacer\tCtrl+Y", de: "Wiederholen\tStrg+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", tw: "尋找…\tCtrl+F", uk: "Знайти…\tCtrl+F", es: "Buscar…\tCtrl+F", de: "Suchen…\tStrg+F")), (7, t!("Найти далее\tF3", "Find next\tF3", tw: "找下一個\tF3", uk: "Знайти далі\tF3", es: "Buscar siguiente\tF3", de: "Weitersuchen\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H", tw: "取代…\tCtrl+H", uk: "Замінити…\tCtrl+H", es: "Reemplazar…\tCtrl+H", de: "Ersetzen…\tStrg+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A", tw: "全選\tCtrl+A", uk: "Виділити все\tCtrl+A", es: "Seleccionar todo\tCtrl+A", de: "Alles auswählen\tStrg+A"))]),
+                (t!("Правка", "Edit", tw: "編輯", uk: "Редагування", es: "Editar", de: "Bearbeiten"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z", tw: "復原\tCtrl+Z", uk: "Скасувати\tCtrl+Z", es: "Deshacer\tCtrl+Z", de: "Rückgängig\tStrg+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y", tw: "重做\tCtrl+Y", uk: "Повторити\tCtrl+Y", es: "Rehacer\tCtrl+Y", de: "Wiederholen\tStrg+Y")), (0, ""), (20, t!("Вырезать\tCtrl+X", "Cut\tCtrl+X", tw: "剪下\tCtrl+X", uk: "Вирізати\tCtrl+X", es: "Cortar\tCtrl+X", de: "Ausschneiden\tStrg+X")), (21, t!("Копировать\tCtrl+C", "Copy\tCtrl+C", tw: "複製\tCtrl+C", uk: "Копіювати\tCtrl+C", es: "Copiar\tCtrl+C", de: "Kopieren\tStrg+C")), (22, t!("Вставить\tCtrl+V", "Paste\tCtrl+V", tw: "貼上\tCtrl+V", uk: "Вставити\tCtrl+V", es: "Pegar\tCtrl+V", de: "Einfügen\tStrg+V")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A", tw: "全選\tCtrl+A", uk: "Виділити все\tCtrl+A", es: "Seleccionar todo\tCtrl+A", de: "Alles auswählen\tStrg+A")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F", tw: "尋找…\tCtrl+F", uk: "Знайти…\tCtrl+F", es: "Buscar…\tCtrl+F", de: "Suchen…\tStrg+F")), (7, t!("Найти далее\tF3", "Find next\tF3", tw: "找下一個\tF3", uk: "Знайти далі\tF3", es: "Buscar siguiente\tF3", de: "Weitersuchen\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H", tw: "取代…\tCtrl+H", uk: "Замінити…\tCtrl+H", es: "Reemplazar…\tCtrl+H", de: "Ersetzen…\tStrg+H"))]),
                 (t!("Вид", "View", tw: "檢視", uk: "Вигляд", es: "Ver", de: "Ansicht"), &[(14, t!("Шрифт…", "Font…", tw: "字型…", uk: "Шрифт…", es: "Fuente…", de: "Schriftart…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++", tw: "放大\tCtrl++", uk: "Збільшити\tCtrl++", es: "Acercar\tCtrl++", de: "Vergrößern\tStrg++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-", tw: "縮小\tCtrl+-", uk: "Зменшити\tCtrl+-", es: "Alejar\tCtrl+-", de: "Verkleinern\tStrg+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0", tw: "重設縮放\tCtrl+0", uk: "Звичайний розмір\tCtrl+0", es: "Restablecer zoom\tCtrl+0", de: "Zoom zurücksetzen\tStrg+0")), (0, ""), (19, t!("Восстанавливать предыдущую сессию", "Restore previous session", tw: "還原上一次的工作階段", uk: "Відновлювати попередню сесію", es: "Restaurar sesión anterior", de: "Letzte Sitzung wiederherstellen"))]),
             ]);
             // the menus open from buttons under the tabs, not from a bar above them
@@ -223,6 +227,12 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             }
         }
         WM_COMMAND => command(wp & 0xffff),
+        // the right mouse button (or the menu key, without a place) on the text
+        WM_CONTEXTMENU if wp as HWND == edit() => {
+            let mut at = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            if lp == -1 { unsafe { GetCaretPos(&mut at); ClientToScreen(edit(), &mut at); } }
+            crate::theme::popup(unsafe { GetSubMenu(BAR.get() as HMENU, 1) }, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, at.x, at.y, h);
+        }
         WM_COPYDATA => return open_request(h, lp),
         WM_SHOW_ME => winrust_common::fg::force_restore(h),
         WM_SESSION_SYNC => on_session_sync(wp != 0),
@@ -237,16 +247,12 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             files.into_iter().for_each(open);
         }
         WM_TIMER if wp == SAVE_TIMER => {
-            unsafe { KillTimer(h, SAVE_TIMER) };
-            persist_session();
+            persist_soon();
         }
         WM_CLOSE => close_all(),
         WM_QUERYENDSESSION => {
-            if OWNS_SESSION.get() && session_enabled() {
-                unsafe { KillTimer(h, SAVE_TIMER) };
-                if persist_session() {
-                    return 1;
-                }
+            if OWNS_SESSION.get() && session_enabled() && persist_session() {
+                return 1;
             }
             return DOCS.with_borrow(|d| d.clone()).iter().all(|d| !modified(d.edit as HWND)) as LRESULT;
         }

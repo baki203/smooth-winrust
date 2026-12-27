@@ -38,16 +38,17 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     // Live resize (drag / animation): the list moves sideways by the same amount its Name column changes, so Date, Type and
     // Size stay put on screen. Two blits used to break that: SetWindowPos copied the old picture to the new origin (the
     // columns jumped by the move) and LVM_SETCOLUMNWIDTH scrolled them back. Freeze the list, move it without copying its
-    // bits, fix the column, then paint it once.
-    if live && !active_list.is_null() { SendMessageW(active_list, WM_SETREDRAW, 0, 0); }
+    // bits, fix the column, then paint it once. The same when the window's edge is dragged: that was its flicker.
+    let still = live || !active_list.is_null() && IsWindowVisible(active_list) != 0;
+    if still && !active_list.is_null() { SendMessageW(active_list, WM_SETREDRAW, 0, 0); }
     if !main_list.is_null() && new_client_w < old_client_w { fit_browser_columns_w(main_list, new_client_w); }
-    let list_flags = SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 };
+    let list_flags = SWP_NOZORDER | SWP_NOACTIVATE | if still { SWP_NOCOPYBITS } else { 0 };
     let count = 1 + (!main_list.is_null() as i32) + (!glist.is_null() as i32) + (!side.is_null() as i32);
     let mut hdwp = BeginDeferWindowPos(count);
     if !hdwp.is_null() {
         hdwp = DeferWindowPos(hdwp, nav, ptr::null_mut(), 0, top, nw, h, SWP_NOZORDER | SWP_NOACTIVATE);
         if !hdwp.is_null() && !side.is_null() {
-            hdwp = DeferWindowPos(hdwp, side, ptr::null_mut(), cw - dw, top, dw, h, SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 });
+            hdwp = DeferWindowPos(hdwp, side, ptr::null_mut(), cw - dw, top, dw, h, SWP_NOZORDER | SWP_NOACTIVATE | if still { SWP_NOCOPYBITS } else { 0 });
         }
         if !hdwp.is_null() && !main_list.is_null() {
             hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), lx, top, new_list_w, h, list_flags);
@@ -66,11 +67,13 @@ pub(crate) unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     // the scrollbar came or went with the new size: the width it was made for is not the one it has
     let mut real: RECT = std::mem::zeroed();
     if !main_list.is_null() && GetClientRect(main_list, &mut real) != 0 && real.right != new_client_w { fit_browser_columns_w(main_list, real.right); }
-    if live {
+    if still {
         if !active_list.is_null() {
             SendMessageW(active_list, WM_SETREDRAW, 1, 0);
-            RedrawWindow(active_list, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
+            RedrawWindow(active_list, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | if live { RDW_UPDATENOW } else { 0 });
         }
+    }
+    if live {
         // repaint only what moved, in the same frame as the list: the navigation pane stays put during a details pane drag,
         // and the pane repaints right away instead of waiting behind the pointer messages
         if prev_nw != nw { RedrawWindow(nav, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
@@ -118,6 +121,16 @@ pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {
     let content = NAV.with_borrow(|n| n.iter().map(nav_h).sum::<i32>()) + sc(16);
     let s = nav_clamp(NAVSCROLL.get(), by, content, cr.bottom);
     if NAVSCROLL.replace(s) != s { InvalidateRect(hwnd, ptr::null(), 0); }
+}
+
+/// The pane's rows that open something: index, folder, top and bottom as scrolled now.
+pub(crate) fn nav_rows() -> Vec<(usize, PathBuf, (i32, i32))> {
+    let mut top = sc(8) - NAVSCROLL.get();
+    NAV.with_borrow(|n| n.iter().enumerate().filter_map(|(i, it)| {
+        let at = top;
+        top += nav_h(it);
+        (!it.path.as_os_str().is_empty()).then(|| (i, it.path.clone(), (at, top)))
+    }).collect())
 }
 
 /// Item under y (None over headings or empty space).

@@ -11,8 +11,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const W: i32 = 440;
 const PAD: i32 = 24;
+/// A path has no spaces to break at: DT_EDITCONTROL breaks inside a word that is wider than the window.
+const WRAP: u32 = DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL;
 
-struct Ask { head: String, body: String, glyph: &'static str, tone: u32, buttons: Vec<(i32, &'static str)>, main: usize, escape: i32, hot: Option<usize>, held: Option<usize>, focus: usize, keys: bool, answer: Option<i32>, head_h: i32, body_h: i32 }
+struct Ask { head: String, body: String, glyph: &'static str, tone: u32, buttons: Vec<(i32, &'static str)>, escape: i32, hot: Option<usize>, held: Option<usize>, focus: usize, keys: bool, answer: Option<i32>, head_h: i32, body_h: i32 }
 
 fn name(id: i32) -> &'static str {
     match id {
@@ -61,16 +63,15 @@ pub unsafe fn MessageBoxW(owner: HWND, text: *const u16, title: *const u16, flag
     let title = read(title);
     let (head, body) = split(&read(text), &title);
     let (ids, escape) = answers(flags);
-    let second = flags & 0xF00 != 0; // MB_DEFBUTTON2: the careful answer has the keyboard
+    let second = flags & 0xF00 != 0; // MB_DEFBUTTON2: the careful answer has the keyboard, and shows it from the start
     let (glyph, tone) = match flags & 0xF0 {
         MB_ICONWARNING => ("\u{E7BA}", state(0, pal().text)),
         MB_ICONERROR => ("\u{EA39}", state(2, pal().text)),
         MB_ICONQUESTION => ("\u{E9CE}", pal().text),
         _ => ("\u{E946}", pal().text),
     };
-    let main = ids.len() - 1;
-    let focus = if second { 0 } else { main };
-    let ask = Box::new(Ask { head, body, glyph, tone, buttons: ids.into_iter().map(|i| (i, name(i))).collect(), main, escape, hot: None, held: None, focus, keys: false, answer: None, head_h: 0, body_h: 0 });
+    let focus = if second { 0 } else { ids.len() - 1 };
+    let ask = Box::new(Ask { head, body, glyph, tone, buttons: ids.into_iter().map(|i| (i, name(i))).collect(), escape, hot: None, held: None, focus, keys: second, answer: None, head_h: 0, body_h: 0 });
     unsafe { run(owner, &title, ask, flags) }
 }
 
@@ -115,8 +116,8 @@ unsafe fn measure(h: HWND, a: &mut Ask) {
         let dc = GetDC(h);
         let r = RECT { right: px(h, W - PAD * 2), ..Default::default() };
         let most = px(h, 400); // a very long text is cut rather than taller than the screen
-        a.head_h = draw::text(dc, h, &a.head, r, 20, 600, 0, DT_CENTER | DT_WORDBREAK | DT_CALCRECT).min(most / 2);
-        a.body_h = if a.body.is_empty() { 0 } else { draw::text(dc, h, &a.body, r, 15, 400, 0, DT_CENTER | DT_WORDBREAK | DT_CALCRECT).min(most) };
+        a.head_h = draw::text(dc, h, &a.head, r, 20, 600, 0, WRAP | DT_CALCRECT).min(most / 2);
+        a.body_h = if a.body.is_empty() { 0 } else { draw::text(dc, h, &a.body, r, 15, 400, 0, WRAP | DT_CALCRECT).min(most) };
         ReleaseDC(h, dc);
     }
 }
@@ -153,13 +154,13 @@ unsafe fn paint(h: HWND, dc: HDC, a: &Ask) {
         draw::text(dc, h, a.glyph, disc, 24, 400, a.tone, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         let mut r = RECT { left: pad, top: disc.bottom + px(h, 16), right: c.right - pad, bottom: 0 };
         r.bottom = r.top + a.head_h;
-        draw::text(dc, h, &a.head, r, 20, 600, pal().text, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+        draw::text(dc, h, &a.head, r, 20, 600, pal().text, WRAP | DT_END_ELLIPSIS);
         r.top = r.bottom + px(h, 4);
         r.bottom = r.top + a.body_h;
-        draw::text(dc, h, &a.body, r, 15, 400, pal().dim, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+        draw::text(dc, h, &a.body, r, 15, 400, pal().dim, WRAP | DT_END_ELLIPSIS);
         for (i, r) in button_rects(h, a).into_iter().enumerate() {
             let on = |v: Option<usize>| if v == Some(i) { 1.0 } else { 0.0 };
-            draw::button(dc, h, r, a.buttons[i].1, draw::Look { main: i == a.main, hover: on(a.hot), press: on(a.held), focus: a.keys && a.focus == i, off: false });
+            draw::button(dc, h, r, a.buttons[i].1, draw::Look { main: i == a.focus, hover: on(a.hot), press: on(a.held), focus: a.keys && a.focus == i, off: false });
         }
     }
 }
@@ -224,6 +225,20 @@ mod tests {
         assert_eq!(answers(MB_OK), (vec![IDOK], IDOK));
         assert_eq!(answers(MB_YESNOCANCEL).1, IDCANCEL);
         assert_eq!(answers(MB_RETRYCANCEL).0, [IDCANCEL, IDRETRY]);
+    }
+
+    #[test]
+    fn a_long_path_wraps_instead_of_being_cut_off() {
+        let height = |text: &str| unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let mut r = RECT { right: 392, ..Default::default() };
+            let tall = DrawTextW(dc, wide(text).as_ptr(), -1, &mut r, WRAP | DT_CALCRECT | DT_NOPREFIX);
+            DeleteDC(dc);
+            (tall, r.right)
+        };
+        let (one, _) = height("C:");
+        let (tall, right) = height(&format!(r"C:\{}", "Ordner".repeat(40)));
+        assert!(tall >= 2 * one && right <= 392, "{tall} high, {right} wide");
     }
 
     #[test]

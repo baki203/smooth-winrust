@@ -229,6 +229,11 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        let card = hit.and_then(|(_, s, _)| if let Slot::Card(k) = s { Some(k).filter(|k| *k > 0) } else { None });
+        if card != self.st.card {
+            self.st.card = card;
+            self.dirty |= topic::NOTES;
+        }
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {

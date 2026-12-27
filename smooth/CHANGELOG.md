@@ -3,6 +3,38 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.2
+
+### New
+
+- On request WinRust shows its own Save, Open and folder dialogs in other programs: WinRust Settings, Personalization. Off by default. It always asks before a file is replaced.
+- Smooth speaks German, by itself when Windows does. The language can also be chosen in the settings under General. “Zahnarzt morgen um 15 Uhr” is understood as well.
+- Notifications can show up as cards in the top right corner of the main screen: who has written, up to three lines, a click opens the app. Messages of one conversation share a card. They leave by themselves, wait while you point at them or are away, and never cover a full screen program. In the settings under Notifications: Where, Top right.
+
+### Better
+
+- WinRust's windows no longer flicker while they are resized, and their edges are easier to grab.
+- Round corners for other programs leave nothing of the old corners behind, and those windows can be resized again: right at the edge one sees, all around the curve, not beside it.
+- The Task Manager shows the logos of the programs in the glass look, and counts only the memory that belongs to a program alone, as Windows does.
+- File manager: values are never cut in narrow windows, many tabs roll, a folder that cannot be opened says why, Back leads out of a search, everything can be reached by keyboard.
+- Notepad opens long texts with umlauts in half a second instead of many, saves tabs while you type, keeps the line ends of a file and has a context menu.
+- The calculator uses the decimal comma where Windows does: 3.500*2 is 7000 there.
+- Quick settings open at once. Until now they waited 0.15 seconds every time for Windows to say which power mode is on.
+- A new notification is shown within a moment. It used to take up to one and a half seconds.
+- A large picture from the list of what you copied is got ready in the background, so nothing stands still while it is pasted.
+
+### Fixed
+
+- Notifications are seen once. While Smooth shows them, the banners of Windows are switched off for each program, and put back as they were when you turn that off, quit Smooth or remove it.
+- A click on a notification leads to the message itself in programs like Discord, not just to their window.
+- Discord and other programs send their notifications again. They ask Windows first whether notifications are welcome, and without the taskbar of Windows nobody answered. Besides, Smooth's windows covered the whole screen, so Windows took it for a full screen program and quietly switched to “alarms only”.
+- An error in the background no longer switches a part of Smooth off until the next start, such as the volume or the notifications.
+- Icons and the list of apps are asked for again if they got lost on the way, and nothing waits for them for ever.
+- The bars that dance to the music go on when the sound moves to another device.
+- The preview of an app's windows closes with the last of them, instead of staying there empty.
+- Long titles of appointments no longer reach the edge of their card.
+- Settings, Bar: a text was cut off, and another one was wrong for a bar at the top.
+
 ## 0.11.1
 
 ### Fixed

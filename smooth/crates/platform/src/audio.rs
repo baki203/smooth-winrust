@@ -193,6 +193,7 @@ impl Mixer {
             let current = self.e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok();
             let id = current.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
             if self.open.as_ref().map_or("", |o| o.2.as_str()) != id {
+                OUTPUT.fetch_add(1, Relaxed);
                 if let Some(o) = self.open.take() {
                     let _ = o.1.UnregisterControlChangeNotify(&self.on_volume);
                 }
@@ -276,6 +277,8 @@ pub fn start(post: Post<Sound>) -> Worker<Cmd> {
 }
 pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
+/// How many times something else became the output. Whoever listens to the old one hears nothing more, and no error either.
+static OUTPUT: AtomicU32 = AtomicU32::new(0);
 
 /// Listen to what is being played and report how loud each band is, about 30 times a second.
 /// Only the loudness leaves this function; the sound itself is thrown away.
@@ -296,6 +299,7 @@ pub fn stop_listening() {
 const N: usize = 1024;
 fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
     unsafe {
+        let output = OUTPUT.load(Relaxed);
         let d = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
         let f = c.GetMixFormat()?;
@@ -313,7 +317,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
         let mut at = 0;
         let mut out = [0f32; BANDS];
         let mut quiet = 0;
-        while LISTENING.load(Relaxed) == me {
+        while LISTENING.load(Relaxed) == me && OUTPUT.load(Relaxed) == output {
             std::thread::sleep(Duration::from_millis(33));
             let mut any = false;
             while cap.GetNextPacketSize()? > 0 {
@@ -400,6 +404,18 @@ mod tests {
         let Some(m) = Mixer::new(&me, std::sync::Arc::new(|_| ())) else { return }; // a server without sound
         assert_eq!(me.known(), 3, "the test, and both listeners");
         drop(m);
+    }
+    #[test]
+    fn listening_begins_anew_with_another_output() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let me = LISTENING.load(Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::util::thread("test", move || tx.send(capture(me, &(std::sync::Arc::new(|_| ()) as Post<_>)).is_ok()).unwrap());
+        if let Ok(heard) = rx.recv_timeout(Duration::from_millis(1500)) {
+            return assert!(!heard, "it stopped although nothing has changed"); // a server without sound
+        }
+        OUTPUT.fetch_add(1, Relaxed);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
     }
     #[test]
     fn a_dragged_slider_counts_once() {

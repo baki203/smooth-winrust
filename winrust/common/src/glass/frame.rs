@@ -33,7 +33,11 @@ pub struct Dress {
     pub below: bool,
 }
 
-pub(super) struct Framed { h: isize, pub(super) dress: Dress, on: bool, pub(super) hot: u32, pub(super) held: u32 }
+/// The dragging of the window: none, its loop runs, this edge (WMSZ_*) is dragged in it.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag { No, Held, Edge(u32) }
+
+pub(super) struct Framed { h: isize, pub(super) dress: Dress, on: bool, drag: Drag, quiet: bool, pub(super) paints: bool, pub(super) hot: u32, pub(super) held: u32 }
 
 thread_local! { static FRAMED: RefCell<Vec<Framed>> = const { RefCell::new(Vec::new()) }; }
 
@@ -49,7 +53,7 @@ pub(super) fn with<R>(h: HWND, f: impl FnOnce(&mut Framed) -> R) -> Option<R> {
 pub unsafe fn adopt(h: HWND, dress: Dress) {
     FRAMED.with_borrow_mut(|v| {
         v.retain(|w| w.h != h as isize);
-        v.push(Framed { h: h as isize, dress, on: false, hot: 0, held: 0 });
+        v.push(Framed { h: h as isize, dress, on: false, drag: Drag::No, quiet: false, paints: false, hot: 0, held: 0 });
     });
     unsafe {
         SetWindowSubclass(h, Some(proc), ID, 0);
@@ -60,6 +64,14 @@ pub unsafe fn adopt(h: HWND, dress: Dress) {
 /// The height of the title row the program has to leave free at the top of the client area: 0 outside Glass.
 pub fn top(h: HWND) -> i32 {
     if with(h, |w| w.on).unwrap_or(false) { px(h, TITLE) } else { 0 }
+}
+
+unsafe fn paint_all(h: HWND, now: u32) { unsafe { RedrawWindow(h, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | now) }; }
+
+/// What Windows keeps of the picture for a step of the dragged edge `e`: the part at the edges that stand still.
+fn kept(e: u32) -> u32 {
+    let (left, top) = (matches!(e, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT), matches!(e, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT));
+    (if left { WVR_ALIGNRIGHT } else { WVR_ALIGNLEFT }) | (if top { WVR_ALIGNBOTTOM } else { WVR_ALIGNTOP })
 }
 
 fn below(h: HWND) -> bool { with(h, |w| w.dress.below).unwrap_or(false) }
@@ -204,7 +216,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize
                     // no frame of Windows' at all: the picture reaches the window's edges, and DWM adds no square shadow.
                     // A maximized window hangs over the screen's edges by its border
                     if zoomed { *r = RECT { left: r.left + edge, top: r.top + edge, right: r.right - edge, bottom: r.bottom - edge }; }
-                    return 0;
+                    return with(h, |w| if let Drag::Edge(e) = w.drag { kept(e) } else { 0 }).filter(|_| wp != 0).unwrap_or(0) as LRESULT;
                 }
                 let above = r.top;
                 let res = DefWindowProcW(h, m, wp, lp);
@@ -219,6 +231,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize
                 GetClientRect(h, &mut r);
                 if let Some(part) = hit(h, p, r.right, r.bottom) { return part as LRESULT; }
             }
+            WM_ENTERSIZEMOVE => { with(h, |w| w.drag = Drag::Held); sheet::hold(h); }
+            WM_SIZING => if with(h, |w| std::mem::replace(&mut w.drag, Drag::Edge(wp as u32)) == Drag::Held).unwrap_or(false) { sheet::spread(h); },
+            WM_EXITSIZEMOVE => { with(h, |w| w.drag = Drag::No); sheet::release(h); }
+            0x88 /* WM_SYNCPAINT */ if with(h, |w| matches!(w.drag, Drag::Edge(_))).unwrap_or(false) => return 0, // WM_SIZE did it
+            // its WM_PAINT makes all of the picture, the class's colour would show before it
+            WM_ERASEBKGND if with(h, |w| w.paints || w.quiet).unwrap_or(false) && WindowFromDC(wp as HDC) == h => return 1,
             WM_NCACTIVATE => return DefWindowProcW(h, m, wp, -1), // no repaint of the old frame
             WM_NCMOUSEMOVE => {
                 set(if button { wp as u32 } else { 0 }, state().1);
@@ -242,8 +260,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize
             }
             WM_SIZE => {
                 let lower = (lp >> 16 & 0xFFFF) - shift(h) as isize;
+                // Each control the program moves would have the ground behind it painted at once; all of it is painted below
+                with(h, |w| w.quiet = true);
                 let r = DefSubclassProc(h, m, wp, lower.max(0) << 16 | lp & 0xFFFF);
-                RedrawWindow(h, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN); // the edge and the corners moved
+                with(h, |w| w.quiet = false);
+                // the edge and the corners moved; while it is dragged each step is painted before the pointer's next message
+                paint_all(h, if with(h, |w| matches!(w.drag, Drag::Edge(_))).unwrap_or(false) { RDW_UPDATENOW } else { 0 });
                 return r;
             }
             // a film or a folder over the whole screen: the window loses its caption, and the title row with it

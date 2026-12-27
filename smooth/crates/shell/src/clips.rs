@@ -2,7 +2,7 @@
 //! a screenshot in the pill.
 use crate::app::{file, App, Tick};
 use crate::icons::BIG;
-use crate::jobs::Copied;
+use crate::jobs::{self, Copied};
 use crate::overlay::Slot;
 use crate::state::*;
 use crate::surface::Place;
@@ -25,6 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 /// On its way to where the user was writing.
 pub struct Pasting {
     what: Option<StashKind>,
+    /// The picture that is still being got ready, by its number.
+    awaits: Option<u64>,
     to: isize,
     since: Instant,
     /// Since when that window has the keyboard.
@@ -234,8 +236,12 @@ impl App {
         let clip = match k {
             StashKind::Text(t) | StashKind::Code { code: t, .. } => Some(clipboard::Clip::Text(t.clone())),
             StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
-            StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
+            // Those come from `ready`.
+            StashKind::Image(_) => None,
         };
+        self.hand_over(clip)
+    }
+    fn hand_over(&mut self, clip: Option<clipboard::Clip>) -> bool {
         match clip {
             Some(c) => clipboard::write(self.link_host(), &c),
             None => {
@@ -246,10 +252,36 @@ impl App {
     }
     pub fn copy_item(&mut self, id: u64) {
         let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
-        if self.put(&k) {
-            self.keep(k);
-            self.close(true);
-            self.say(tr("Copied"), "");
+        match &k {
+            StashKind::Image(p) if !self.run.hands_off => jobs::ready(&self.link, id, p.clone(), false),
+            _ => {
+                if self.put(&k) {
+                    self.copied_again(k);
+                }
+            }
+        }
+    }
+    fn copied_again(&mut self, k: StashKind) {
+        self.keep(k);
+        self.close(true);
+        self.say(tr("Copied"), "");
+    }
+    /// A picture is ready for the clipboard.
+    pub fn ready(&mut self, id: u64, clip: Option<clipboard::Clip>, paste: bool) {
+        if !paste {
+            let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+            if self.hand_over(clip) {
+                self.copied_again(k);
+            }
+            return;
+        }
+        // Something else may have been chosen since.
+        let Some(mut p) = self.pasting.take_if(|p| p.awaits == Some(id)) else { return };
+        if self.hand_over(clip) {
+            (p.awaits, p.since) = (None, Instant::now());
+            wins::activate(p.to);
+            self.pasting = Some(p);
+            self.later(Tick::Paste, 0);
         }
     }
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.
@@ -264,13 +296,23 @@ impl App {
         // Moving up is for when nobody is looking any more.
         self.close(false);
         self.keep(k.clone());
-        self.pasting = Some(Pasting { what: Some(k), to, since: Instant::now(), there: None });
-        self.later(Tick::Paste, 0);
+        let mut p = Pasting { what: None, awaits: None, to, since: Instant::now(), there: None };
+        match k {
+            StashKind::Image(path) => {
+                p.awaits = Some(id);
+                jobs::ready(&self.link, id, path, true);
+            }
+            k => {
+                p.what = Some(k);
+                self.later(Tick::Paste, 0);
+            }
+        }
+        self.pasting = Some(p);
     }
     /// The next step on the way. It waits for the keys that chose it to be released: an Enter that is
     /// still down would repeat in the other window, and in a chat that sends the message.
     pub fn go_on_pasting(&mut self) {
-        let Some(mut p) = self.pasting.take() else { return };
+        let Some(mut p) = self.pasting.take_if(|p| p.awaits.is_none()) else { return };
         if let Some(k) = p.what.take() {
             if !self.put(&k) {
                 return;

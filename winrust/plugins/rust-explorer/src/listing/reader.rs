@@ -14,13 +14,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 const WAIT: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// What the reader sends back in `WM_ROWS`.
-pub(crate) enum Answer { Opened(Opened), Changed(Changed), Recent(finding::Recent) }
+pub(crate) enum Answer { Opened(Opened), Changed(Changed), Gone(Gone), Recent(finding::Recent) }
 
-/// The rows of a folder the user goes to; None = unreadable. `tab`: the closed tab that comes back with them.
-pub(crate) struct Opened { request: u32, trail: bool, tab: Option<Closed>, dir: PathBuf, seen: Option<std::time::SystemTime>, sort: (usize, bool), rows: Option<Vec<Row>> }
+/// The rows of a folder the user goes to, or why there are none. `tab`: the closed tab that comes back with them.
+pub(crate) struct Opened { request: u32, trail: bool, tab: Option<Closed>, dir: PathBuf, seen: Option<std::time::SystemTime>, sort: (usize, bool), rows: Result<Vec<Row>, Missing> }
 
 /// The rows of the folder on screen, whose write time moved.
 pub(crate) struct Changed { era: u32, dir: PathBuf, now: Option<std::time::SystemTime>, sort: (usize, bool), rows: Vec<Row> }
+
+/// The folder on screen is not there any more; `up` is the nearest one above it.
+pub(crate) struct Gone { era: u32, dir: PathBuf, up: PathBuf }
 
 /// Hands `v` to the waiting `rx`, or to `late` when nobody waits any more. A channel without room: a value is never left in it.
 fn hand_over<T>(tx: SyncSender<T>, v: T, late: impl FnOnce(T)) {
@@ -49,7 +52,7 @@ pub(crate) fn reopen(h: HWND, closed: Closed) {
     let dir = folder_path::normalize(closed.tab.dir.clone());
     if this_pc(&dir) || sh::is_portable(&dir) { // read on the UI thread only
         let (request, sort) = (wm::NETWORK_NAV.bump(), folders::for_dir(&dir).0);
-        let rows = rows_sorted(&dir, sort);
+        let rows = rows_sorted(&dir, sort).ok_or_else(|| why(&dir));
         return opened(h, Opened { request, trail: false, tab: Some(closed), dir, seen: None, sort, rows });
     }
     let _ = read(h, false, Some(closed), dir);
@@ -61,7 +64,7 @@ fn read(h: HWND, trail: bool, tab: Option<Closed>, dir: PathBuf) -> Result<(), (
     let (tx, rx) = sync_channel(0);
     let started = std::thread::Builder::new().spawn(move || {
         let (seen, sort) = (changed_at(&dir), folders::for_dir(&dir).0); // the time before the rows: a change in between is not missed
-        let rows = rows_sorted(&dir, sort);
+        let rows = rows_sorted(&dir, sort).ok_or_else(|| why(&dir));
         hand_over(tx, Opened { request, trail, tab, dir, seen, sort, rows }, |o| _ = wm::ROWS.post(hw, Answer::Opened(o)));
     });
     if let Some(o) = started.map_err(|_| ()).and_then(|_| soon(rx, WAIT))? { opened(h, o); }
@@ -69,26 +72,34 @@ fn read(h: HWND, trail: bool, tab: Option<Closed>, dir: PathBuf) -> Result<(), (
 }
 
 pub(crate) fn answered(h: HWND, a: Answer) {
-    match a { Answer::Opened(o) => opened(h, o), Answer::Changed(c) => unsafe { changed(h, c) }, Answer::Recent(r) => finding::recent_answered(h, r) }
+    match a { Answer::Opened(o) => opened(h, o), Answer::Changed(c) => unsafe { changed(h, c) }, Answer::Gone(g) => gone(h, g), Answer::Recent(r) => finding::recent_answered(h, r) }
 }
 
 fn opened(h: HWND, o: Opened) {
     let live = wm::NETWORK_NAV.is_live(o.request);
     if let Some(closed) = o.tab {
         match o.rows {
-            Some(rows) if live => navigate::tab_put_back(closed, || show_folder(h, o.dir, o.seen, rows, o.sort)),
-            Some(_) => tab_insert(h, closed.at, o.dir, false), // the user went on meanwhile: the tab comes back behind
-            None if live => tab_reopen(h), // gone: the tab closed before it
-            None => {}
+            Ok(rows) if live => navigate::tab_put_back(closed, || show_folder(h, o.dir, o.seen, rows, o.sort)),
+            Ok(_) => tab_insert(h, closed.at, o.dir, false), // the user went on meanwhile: the tab comes back behind
+            Err(_) if live => tab_reopen(h), // gone: the tab closed before it
+            Err(_) => {}
         }
         return;
     }
     if !live { return; }
-    let Some(rows) = o.rows else { return }; // unreadable: the view stays as it is
+    let rows = match o.rows {
+        Ok(rows) => rows,
+        Err(m) => return not_opened(h, o.dir, m, o.trail),
+    };
     let was = NAV.swap(o.trail, Relaxed);
     show_folder(h, o.dir.clone(), o.seen, rows, o.sort);
     NAV.store(was, Relaxed);
     if o.trail { navigate::restore_scroll(&o.dir); } // back / forward: where the folder was left
+}
+
+/// The folder on screen was deleted or its drive is gone: the window goes up to what is left, as Explorer does.
+fn gone(h: HWND, g: Gone) {
+    if wm::LISTING.is_live(g.era) && g.dir == cur_dir() && !ui::searching() { go(h, g.up); }
 }
 
 /// A local folder's write time moves when something in it appears, vanishes or is renamed; polled, so no handle is held
@@ -111,7 +122,11 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
     let started = std::thread::Builder::new().spawn(move || {
         let now = changed_at(&dir);
         if now != seen {
-            if let Some(rows) = rows_sorted(&dir, sort) { let _ = wm::ROWS.post(hw, Answer::Changed(Changed { era, dir, now, sort, rows })); }
+            let answer = match rows_sorted(&dir, sort) {
+                Some(rows) => Some(Answer::Changed(Changed { era, dir, now, sort, rows })),
+                None => is_gone(&dir).then(|| Answer::Gone(Gone { era, up: nearest_above(&dir), dir })),
+            };
+            if let Some(a) = answer { let _ = wm::ROWS.post(hw, a); }
         }
         BUSY.store(false, Relaxed);
     });

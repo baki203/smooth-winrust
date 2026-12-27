@@ -249,7 +249,7 @@ pub fn ago(st: &State, utc: i64) -> String {
         0..=59 => tr("now").into(),
         60..=3599 => format!("{} min", s / 60),
         3600..=86399 => format!("{} h", s / 3600),
-        _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days", ["dzień", "dni", "dni"]),
+        _ => smooth_core::i18n::plural((s / 86400) as u64, ["day", "days"], ["dzień", "dni", "dni"], ["Tag", "Tage"]),
     }
 }
 
@@ -394,10 +394,13 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         if i == 3 && list.len() > 4 {
             ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
         }
+        if own.is_none() && !(i == 3 && list.len() > 4) {
+            r.cut_right(12.0);
+        }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
         if !place.is_empty() && r.w - w > 60.0 {
-            ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
+            ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 10.0, r.h), 12.0, 400, c.faint);
         }
     }
     a.cut_top(8.0);

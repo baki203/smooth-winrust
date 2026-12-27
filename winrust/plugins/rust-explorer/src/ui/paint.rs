@@ -35,6 +35,7 @@ pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
 
 /// A rounded highlight that eases in on hover and flashes in the accent colour on click; `base` is what it sits on.
 pub(crate) unsafe fn glow(dc: HDC, key: i32, r: RECT, base: u32, to: u32, rad: i32, on: bool) {
+    if keyed(key) { ring(dc, r, base, rad); }
     let (t, p) = (hv(key, on), press_t(key));
     if t > 0.01 || p > 0.0 { fill(dc, r, mix(mix(base, to, t), pal().accent, 0.45 * p), rad); }
 }
@@ -61,7 +62,7 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     // everything painting needs from the window state, copied out so nothing is borrowed while drawing
-    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(|t| label(&t.dir)).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone())));
+    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(|t| label(&t.dir)).collect::<Vec<_>>(), s.active, s.hist.pos > 0 || searching(), s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone())));
     let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { return };
     thread_local!(static FRAME: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() });
     let dc = FRAME.with(|f| f.get(wdc, cr.right, cr.bottom));
@@ -72,7 +73,8 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     DeleteObject(bg);
     backdrop(dc, cr, Part::Chrome);
     SetBkMode(dc, TRANSPARENT as i32);
-    let l = layout(cr.right, labels.len());
+    let mut l = layout(cr.right, labels.len());
+    if keep_active_in_view(&l.tabs, active) { l = layout(cr.right, labels.len()); }
     let hot = HOT.get();
     let (f_txt, f_glyph, f_small, f_chip) = (kept_font(body_px(), body_weight(), ui_face()) as HFONT, kept_font(16, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, winrust_common::style::icon_face()) as HFONT, kept_font(12, 400, ui_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
@@ -80,7 +82,7 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     let glass = frosted();
     // tabs
     let drag = TABDRAG.get().filter(|d| d.moved);
-    for (i, t) in l.tabs.iter().enumerate() {
+    for (i, t) in l.tabs.iter().enumerate().filter(|(_, t)| shown(t)) {
         let on = i == active;
         let (th, ta) = (hv(TAB + i as i32, hot == TAB + i as i32 || hot == CLOSE + i as i32), hv(1000 + i as i32, on));
         let p = press_t(TAB + i as i32);
@@ -98,8 +100,9 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
             from = t.left + sc(if labels.len() > 1 { 38 } else { 42 });
             SelectObject(dc, if labels.len() > 1 { f_txt } else { kept_font(16, 600, ui_face()) as HFONT });
         }
-        text(dc, &labels[i], rc(from, t.top, t.right - sc(if labels.len() > 1 { 30 } else { 10 }), t.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
-        if labels.len() > 1 && (on || th > 0.05) {
+        let closes = labels.len() > 1 && (on || th > 0.05); // the name has the room of the cross until that shows
+        text(dc, &labels[i], rc(from, t.top, t.right - sc(if closes { if glass { 36 } else { 30 } } else { 10 }), t.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
+        if closes {
             let c = l.close[i];
             glow(dc, CLOSE + i as i32, c, mix(pal().bg, pal().active, ta), pal().hover, sc(6), hot == CLOSE + i as i32);
             SelectObject(dc, f_small);
@@ -110,13 +113,9 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     // and a ghost of a locally dragged tab following the pointer
     let local = drag.filter(|d| !d.outside && l.tabs.len() > 1);
     if let Some(slot) = local.map(|d| d.slot).or(REMOTE_HOVER.get()) {
-        let n = l.tabs.len();
-        let gx = if slot == 0 {
-            l.tabs.first().map_or(sc(12), |t| t.left - sc(2))
-        } else if slot >= n {
-            l.tabs.last().map_or(sc(12), |t| t.right + sc(2))
-        } else {
-            l.tabs[slot].left - sc(2)
+        let gx = match l.tabs.get(slot).filter(|t| shown(t)) {
+            Some(t) => t.left - sc(2),
+            None => l.tabs.iter().rfind(|t| shown(t)).map_or(sc(12), |t| t.right + sc(2)),
         };
         fill(dc, rc(gx - sc(5), sc(12), gx + sc(5), sc(32)), mix(pal().bg, pal().accent, 0.28), sc(5));
     }
@@ -134,6 +133,10 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
     glow(dc, PLUS, l.plus, pal().bg, pal().hover, sc(6), hot == PLUS);
     SelectObject(dc, f_small);
     text(dc, "\u{E710}", l.plus, pal().dim, DT_CENTER);
+    for (k, r, g) in [(TABS_LEFT, l.arrows[0], "\u{E76B}"), (TABS_RIGHT, l.arrows[1], "\u{E76C}")].into_iter().filter(|(_, r, _)| shown(r)) {
+        glow(dc, k, r, pal().bg, pal().hover, sc(6), hot == k);
+        text(dc, g, r, pal().text, DT_CENTER);
+    }
 
     // toolbar buttons
     SelectObject(dc, f_glyph);
@@ -210,7 +213,7 @@ pub(crate) unsafe fn draw_chrome(hwnd: HWND, wdc: HDC) {
         let (t, b) = (l.pill.top + sc(5), l.pill.bottom - sc(5));
         if let Some(q) = &searching {
             SelectObject(dc, f_txt);
-            text(dc, &if recent() { recent_label().to_string() } else { format!("Results for \u{201C}{q}\u{201D}") }, rc(x0 + sc(6), l.pill.top, x1.max(x0 + sc(6)), l.pill.bottom), pal().accent, DT_LEFT);
+            text(dc, &if recent() { recent_label().to_string() } else { tf!("Результаты: «{}»", "Results for \u{201C}{}\u{201D}", ja: "「{}」の検索結果", pt: "Resultados para \u{201C}{}\u{201D}", zh: "“{}”的结果", es: "Resultados de «{}»", de: "Ergebnisse für „{}“", fr: "Résultats pour « {} »", tr: "\u{201C}{}\u{201D} sonuçları", tw: "「{}」的結果", ko: "“{}” 결과", uk: "Результати: «{}»", q) }, rc(x0 + sc(6), l.pill.top, x1.max(x0 + sc(6)), l.pill.bottom), pal().accent, DT_LEFT);
         } else {
             let parts = crumbs_of(&dir);
             let width = |s: &str| { let mut r = rc(0, 0, 0, 0); DrawTextW(dc, w(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX); r.right + sc(16) };

@@ -148,6 +148,7 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
                 }
                 CDDS_ITEMPREPAINT => {
                     let (dc, r, i) = (nm.hdc, nm.rc, nm.dwItemSpec);
+                    if r.right <= r.left { return CDRF_SKIPDEFAULT as isize; } // a column that did not fit
                     let b = CreateSolidBrush(pal().bg);
                     FillRect(dc, &r, b);
                     DeleteObject(b);
@@ -164,7 +165,8 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
                     let f = font(body_px(), if sorted { 600 } else { body_weight() }, ui_face()) as HFONT;
                     let of = SelectObject(dc, f);
                     SetBkMode(dc, TRANSPARENT as i32);
-                    text(dc, &format!("{}{arrow}", wstr(buf.as_ptr())), rc(r.left + sc(if frosted() && i == 0 { 48 } else { 10 }), r.top, r.right - sc(if frosted() && i == 3 { 24 } else { 12 }), r.bottom), if sorted { pal().text } else { pal().dim }, if frosted() && i == 3 { DT_RIGHT } else { DT_LEFT });
+                    let name = if i == 1 && day_only() { date_word().to_string() } else { wstr(buf.as_ptr()) };
+                    text(dc, &format!("{name}{arrow}"), rc(r.left + sc(if frosted() && i == 0 { 48 } else { 10 }), r.top, r.right - sc(if frosted() && i == 3 { 24 } else { 12 }), r.bottom), if sorted { pal().text } else { pal().dim }, if frosted() && i == 3 { DT_RIGHT } else { DT_LEFT });
                     SelectObject(dc, of);
                     DeleteObject(f);
                     CDRF_SKIPDEFAULT as isize

@@ -1,17 +1,25 @@
 //! Where the islands of one screen go.
-use crate::state::State;
+use crate::state::{State, What};
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
+use smooth_platform::util::Monitor;
 use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
+
+/// The part of a monitor our windows take: all of it but one row, on the side away from the bar. A window that is always on top
+/// and as large as the monitor counts as a full screen program. Windows then lets nothing but alarms through, and programs that
+/// ask first, like Discord, send nothing at all.
+pub fn window(whole: &Monitor, edge: Edge) -> Monitor {
+    Monitor { y: whole.y + (edge == Edge::Bottom) as i32, h: whole.h - 1, ..whole.clone() }
+}
 
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
@@ -64,6 +72,24 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// The cards in the top right corner, the newest on top, and what says how many more there are. `bar`: the islands that are to be
+/// seen. If any of them reaches into the corner, the cards go below the bar.
+pub fn cards(st: &State, sh: &Shared, ctx: Ctx, bar: impl IntoIterator<Item = Rect>) -> Vec<(What, Rect)> {
+    let wide = st.cards.shown().iter().map(|c| crate::views::size(st, sh, ctx, &What::Card(c.key)).0).fold(0.0, f32::max);
+    let taken = st.cfg.bar.edge == Edge::Top && bar.into_iter().any(|r| r.right() + GAP > ctx.w - MARGIN - wide);
+    let mut y = if taken { MARGIN + bar::PILL_H + GAP } else { MARGIN };
+    let all = st.cards.shown().iter().map(|c| What::Card(c.key)).chain((st.cards.more() > 0).then_some(What::More));
+    all.map(|w| {
+        let (cw, h) = crate::views::size(st, sh, ctx, &w);
+        let r = rect(ctx.w - MARGIN - cw, y, cw, h);
+        y += h + GAP;
+        (w, r)
+    })
+    // On a small screen the lowest do not fit.
+    .filter(|(_, r)| r.bottom() <= ctx.h - MARGIN)
+    .collect()
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
@@ -100,7 +126,7 @@ mod tests {
     use super::*;
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
@@ -133,6 +159,60 @@ mod tests {
         assert!(width > 42.0 && width <= ctx.w * 0.2);
     }
 
+    #[test]
+    fn no_window_covers_a_whole_monitor() {
+        for (x, y, w, h) in [(0, 0, 3440, 1440), (-1080, -784, 1080, 1920), (3440, 0, 1920, 1080)] {
+            let whole = Monitor { id: 1, name: String::new(), x, y, w, h, scale: 1.25, primary: x == 0 };
+            for edge in [Edge::Top, Edge::Bottom] {
+                let m = window(&whole, edge);
+                assert_eq!((m.x, m.w, m.h), (x, w, h - 1));
+                // The bar's own edge stays, and nothing reaches into a neighbour.
+                assert_eq!((m.y == y, m.y + m.h == y + h), (edge == Edge::Top, edge == Edge::Bottom));
+            }
+        }
+    }
+    #[test]
+    fn cards_stand_in_the_corner_clear_of_the_bar() {
+        let sh = shared();
+        for (w, h) in [(3440.0, 1439.0), (1920.0, 1079.0), (1366.0, 767.0), (540.0, 959.0), (360.0, 400.0)] {
+            for edge in [Edge::Top, Edge::Bottom] {
+                let (mut ctx, mut st) = screen(w, h);
+                st.cfg.bar.edge = edge;
+                assert!(cards(&st, &sh, ctx, []).is_empty());
+                for i in 0..5u32 {
+                    let body = ["", "One line", "Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichenverleihungsurkundenfälscherbandenchefgehilfe"][i as usize % 3];
+                    let n = smooth_platform::notify::Note { id: i + 1, app: "Chat".into(), aumid: "chat".into(), title: format!("{i}"), body: body.into(), at: 0, face: None, link: None };
+                    st.cards.add(n, std::time::Instant::now(), std::time::Duration::from_secs(6));
+                }
+                let bar = islands(&st, &sh, &mut ctx, None);
+                let v = cards(&st, &sh, ctx, bar.iter().map(|b| b.1));
+                assert_eq!(v[0].0, What::Card(st.cards.list[0].key));
+                assert!(h < 500.0 || v.len() == 4 && v[3].0 == What::More, "{v:?}");
+                let room = bar.iter().all(|(_, b)| b.right() + GAP <= v[0].1.x);
+                assert!(room || w < 3000.0);
+                let line = if edge == Edge::Top && !room { MARGIN + bar::PILL_H + GAP } else { MARGIN };
+                assert_eq!(v[0].1.y, line, "{w}x{h}");
+                for (i, (_, r)) in v.iter().enumerate() {
+                    assert!(r.x >= MARGIN && r.right() == w - MARGIN && r.bottom() <= h - MARGIN, "{r:?} on {w}x{h}");
+                    assert!(i == 0 || r.y == v[i - 1].1.bottom() + GAP);
+                    assert!(edge == Edge::Bottom || bar.iter().all(|(_, b)| r.y >= b.bottom() || r.x >= b.right() + GAP));
+                }
+            }
+        }
+    }
+    #[test]
+    fn cards_leave_the_corner_when_the_bar_grows_into_it() {
+        let sh = shared();
+        let (ctx, mut st) = screen(3440.0, 1439.0);
+        st.cfg.bar.edge = Edge::Top;
+        let n = smooth_platform::notify::Note { id: 1, app: "Chat".into(), aumid: "chat".into(), title: "Ola".into(), body: "Hi".into(), at: 0, face: None, link: None };
+        st.cards.add(n, std::time::Instant::now(), std::time::Duration::from_secs(6));
+        let at = |right: f32| cards(&st, &sh, ctx, [rect(900.0, MARGIN, right - 900.0, bar::H)])[0].1;
+        let corner = at(2540.0);
+        assert_eq!((corner.y, ctx.w - corner.right()), (MARGIN, MARGIN));
+        assert_eq!((at(corner.x - GAP).y, at(corner.x - GAP + 1.0).y), (MARGIN, MARGIN + bar::PILL_H + GAP));
+        assert_eq!(cards(&st, &sh, ctx, [])[0].1.y, MARGIN, "the bar is hidden");
+    }
     #[test]
     fn neighbours_make_room_for_an_open_panel() {
         let sh = shared();

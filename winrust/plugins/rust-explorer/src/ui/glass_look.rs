@@ -41,10 +41,9 @@ pub(crate) fn layout(cw: i32, n: usize, can_new: bool, drives: bool) -> Layout {
     let (gap, btn) = (sc(8), sc(BTN));
     let buttons = sc(8 + 3 * 48); // the frame's own three
     let (ty0, ty1) = (gap, sc(TITLE) - gap);
-    let tw = ((cw - buttons - sc(12) - btn - gap) / n.max(1) as i32 - gap).clamp(sc(72), sc(220));
-    let tabs: Vec<RECT> = (0..n as i32).map(|i| { let l = sc(12) + i * (tw + gap); rc(l, ty0, l + tw, ty1) }).collect();
-    let close = tabs.iter().map(|t| rc(t.right - sc(36), ty0 + sc(6), t.right - sc(8), ty1 - sc(6))).collect();
-    let px = tabs.last().map_or(sc(12), |t| t.right + sc(4));
+    let Strip { tabs, arrows, end } = strip(sc(12), cw - buttons - btn - gap, (ty0, ty1), n, gap);
+    let close = tabs.iter().map(|t| if !shown(t) { *t } else { rc(t.right - sc(36), ty0 + sc(6), t.right - sc(8), ty1 - sc(6)) }).collect();
+    let px = end + sc(4);
     let plus = rc(px, ty0, px + btn, ty1);
     let (y0, y1) = (sc(TITLE), sc(TITLE) + btn);
     let left = |i: i32| rc(sc(EDGE) + i * (btn + gap), y0, sc(EDGE) + i * (btn + gap) + btn, y1);
@@ -66,7 +65,7 @@ pub(crate) fn layout(cw: i32, n: usize, can_new: bool, drives: bool) -> Layout {
     // the search gives way first: a button when the path would get too short
     let search_w = if room >= sc(320) { (room * 5 / 13).min(sc(SEARCH_W)) } else { btn };
     let search = rc(start + room - search_w, y0, start + room, y1);
-    Layout { tabs, close, plus, back: left(0), fwd: left(1), up: left(2), reload, new, pill: rc(start, y0, (search.left - gap).max(start), y1), search, view, side, more, cmds }
+    Layout { tabs, close, arrows, plus, back: left(0), fwd: left(1), up: left(2), reload, new, pill: rc(start, y0, (search.left - gap).max(start), y1), search, view, side, more, cmds }
 }
 
 /// The line icon of a row, and its colour; None: the file's own picture says more (programs, shortcuts).
@@ -101,14 +100,14 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_from_the_narrowest_to_a_wide_window() {
-        for w in [420, 640, 760, 900, 1000, 1080, 1240, 2500] {
+        for w in [super::super::LEAST_W, 640, 760, 900, 1000, 1080, 1240, 2500] {
             for (can_new, drives) in [(true, false), (false, true)] {
                 let l = layout(sc(w), 2, can_new, drives);
                 let mut row: Vec<RECT> = [l.back, l.fwd, l.up, l.pill, l.search, l.new, l.reload, l.view, l.side, l.more].into_iter().chain(l.cmds.iter().copied()).filter(|r| r.right > r.left).collect();
                 row.sort_by_key(|r| r.left);
                 assert!(row.windows(2).all(|p| p[0].right <= p[1].left), "{w} wide");
                 assert!(row.last().unwrap().right <= sc(w));
-                assert!(l.plus.right <= sc(w) - sc(8 + 3 * 48) || w < 760, "{w}: tabs and the caption buttons");
+                assert!([1, 2, 9, 30].iter().all(|&n| layout(sc(w), n, can_new, drives).plus.right <= sc(w) - sc(8 + 3 * 48)), "{w}: tabs and the caption buttons");
             }
         }
     }

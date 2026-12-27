@@ -273,14 +273,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_MOUSEWHEEL => scroll(h, TOP.get() - (wp >> 16) as i16 as i32 * line / WHEEL_DELTA as i32),
         WM_VSCROLL => {
             let mut s: SCROLLINFO = unsafe { std::mem::zeroed() };
-            (s.cbSize, s.fMask) = (size_of::<SCROLLINFO>() as u32, SIF_TRACKPOS);
+            (s.cbSize, s.fMask) = (size_of::<SCROLLINFO>() as u32, SIF_TRACKPOS | SIF_POS);
             unsafe { GetScrollInfo(h, SB_VERT, &mut s) };
             match (wp & 0xffff) as i32 {
                 SB_LINEUP => scroll(h, TOP.get() - line / 4),
                 SB_LINEDOWN => scroll(h, TOP.get() + line / 4),
                 SB_PAGEUP => scroll(h, TOP.get() - client(h).1),
                 SB_PAGEDOWN => scroll(h, TOP.get() + client(h).1),
-                SB_THUMBTRACK => scroll(h, s.nTrackPos),
+                code @ (SB_THUMBTRACK | SB_THUMBPOSITION) => scroll(h, if code == SB_THUMBTRACK { s.nTrackPos } else { s.nPos }),
                 _ => {}
             }
         }

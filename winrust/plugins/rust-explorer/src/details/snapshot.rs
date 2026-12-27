@@ -100,7 +100,7 @@ pub(super) fn snapshot() -> Info {
         }
         if (!*is_dir || *size > 0) && *size != SIZE_UNKNOWN { fields.push(Field { cap: size_label(), val: size_text(*size) }); }
         fields.push(Field { cap: location_label(), val: location_of(&path) });
-        let date = date_text(*time);
+        let date = shown_date(&date_text(*time));
         if !date.is_empty() { fields.push(Field { cap: if ui::recent() { opened_label() } else { modified_label() }, val: date }); }
         return Info {
             path: path.clone(),
@@ -120,7 +120,7 @@ pub(super) fn snapshot() -> Info {
     let mut fields = vec![Field { cap: type_label(), val: type_text(&dir.to_string_lossy(), true) }];
     fields.push(Field { cap: location_label(), val: location_of(&dir) });
     if !zip_or_portable && !dir.to_string_lossy().starts_with(r"\\") {
-        let date = fs::metadata(&dir).map(|m| date_text(m.last_write_time())).unwrap_or_default();
+        let date = fs::metadata(&dir).map(|m| shown_date(&date_text(m.last_write_time()))).unwrap_or_default();
         if !date.is_empty() { fields.push(Field { cap: modified_label(), val: date }); }
     }
     Info { path: dir.clone(), name, fields, icon: info_icon(&dir, true), can_props: !zip_or_portable, pic: false }

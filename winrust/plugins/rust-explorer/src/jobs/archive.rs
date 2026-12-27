@@ -15,7 +15,7 @@ pub fn zip(h: isize, from: Vec<PathBuf>, dest: PathBuf) -> bool {
     spawn(h, what, move |p| {
         let r = zip_now(&from, &dest, p).inspect_err(|_| _ = fs::remove_file(&dest));
         if p.cancelled() { return Ok(JobProduct::None); }
-        r.map(|_| JobProduct::Invalidate).map_err(Into::into)
+        r.map(|_| JobProduct::Made(vec![dest])).map_err(Into::into)
     })
 }
 
@@ -57,6 +57,7 @@ pub(super) fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(),
             let tx = tx.clone();
             let (small, next) = (&small, &next);
             s.spawn(move || {
+                polite_cpu(); // one thread per core: the window has to get its turn
                 let mut packer = Packer::new();
                 while let Some(&e) = small.get(next.fetch_add(1, Relaxed) as usize) {
                     if !p.wait() { break; }
@@ -103,6 +104,7 @@ pub fn extract(h: isize, archives: Vec<(PathBuf, PathBuf)>) -> bool {
     let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archives.iter().map(|(a, _)| a.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "));
     spawn(h, what, move |p| {
         p.total_files.store(archives.len() as u64, Relaxed);
+        let mut made = vec![];
         for (a, dir) in &archives {
             if !p.wait() { return Ok(JobProduct::None); }
             p.set_current(a);
@@ -114,9 +116,10 @@ pub fn extract(h: isize, archives: Vec<(PathBuf, PathBuf)>) -> bool {
                 return Ok(JobProduct::None);
             }
             r.map_err(|e| format!("{}: {e}", a.display()))?;
+            made.push(out);
             p.files.fetch_add(1, Relaxed);
         }
-        Ok(JobProduct::Invalidate)
+        Ok(JobProduct::Made(made))
     })
 }
 
@@ -131,7 +134,7 @@ pub fn extract_names(h: isize, archive: PathBuf, names: Vec<String>, out: PathBu
             return Ok(JobProduct::None);
         }
         r.map_err(|e| format!("{}: {e}", archive.display()))?;
-        Ok(JobProduct::Invalidate)
+        Ok(JobProduct::Made(vec![out]))
     })
 }
 

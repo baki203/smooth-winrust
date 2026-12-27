@@ -87,3 +87,17 @@ fn the_shell_is_not_asked_about_a_name_it_would_change() {
     rename_in_place(&d.0.join("foo."), "bar. ").unwrap();
     assert_eq!((text(&d.0.join("foo")).as_deref(), text(&d.0.join("bar")).as_deref()), (Some("plain"), Some("dot")));
 }
+
+#[test]
+fn a_new_name_loses_dots_at_its_end_and_never_takes_another_files() {
+    assert_eq!(["ende. ", "a.b", "...", "x "].map(as_windows_keeps_it), ["ende", "a.b", "", "x"]);
+    let d = dir("taken");
+    let (a, f) = (d.0.join("a.txt"), d.0.join("folder"));
+    put(&a, "a");
+    put(&d.0.join("b.txt"), "b");
+    create_dir(&f).unwrap();
+    create_dir(d.0.join("other")).unwrap();
+    assert!(name_taken(&a, "B.TXT") && name_taken(&a, "folder") && name_taken(&f, "b.txt"));
+    assert!(!name_taken(&a, "A.txt"), "only its own letters change");
+    assert!(!name_taken(&a, "c.txt") && !name_taken(&f, "other"), "Windows asks about two folders");
+}

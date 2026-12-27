@@ -27,14 +27,18 @@ shell    state, views, input, and the loop that ties them together
 
 ## One screen
 
-Each monitor has a pair of windows covering all of it:
+Each monitor has a pair of windows covering all of it but one row:
 
 - the **showing** window has no redirection bitmap, holds the tree of visuals and lets every click through;
 - the **input** window is invisible and has a region cut to the islands and panels, so clicks elsewhere reach whatever is below.
 
 One pair per screen, however many islands there are, is what makes a pill able to grow into a panel without any window being
-resized. With *Floating panels* enabled, the same pair draws the panel separately and leaves the islands in place.
+resized. The pair leaves one row of pixels free, on the side away from the bar (`layout::window`). A window that is always on top and as large
+as the monitor is a full screen program to Windows, which then lets nothing but alarms through, and Discord, for one, asks before it sends
+anything. With *Floating panels* enabled, the same pair draws the panel separately and leaves the islands in place.
 Neither window ever takes part in Alt+Tab, Win+Tab or “show desktop”.
+
+Notifications shown as cards (`shell/cards.rs`) lie in the corner below everything else of ours, so an open panel is never covered by them.
 
 Above the painted content come live window pictures from the window manager (`compose/thumbs.rs`).
 

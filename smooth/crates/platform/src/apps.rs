@@ -288,6 +288,42 @@ pub fn sender_name(id: &str) -> String {
     let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "DisplayName"));
     own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@')).or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) }).unwrap_or_default()
 }
+/// Whom Windows tells about a click on a notification of this program: registered by name, or noted on its shortcut.
+pub fn activator(id: &str) -> Option<GUID> {
+    let key = format!(r"Software\Classes\AppUserModelId\{id}");
+    let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "CustomActivator"));
+    if let Some(g) = own.and_then(|g| unsafe { CLSIDFromString(&HSTRING::from(g)) }.ok()) {
+        return Some(g);
+    }
+    // Of two shortcuts to one program the list of all apps may know the one without it, so look at the shortcuts themselves.
+    let menus = [(HKEY_CURRENT_USER, "Start Menu", &FOLDERID_StartMenu), (HKEY_LOCAL_MACHINE, "Common Start Menu", &FOLDERID_CommonStartMenu)];
+    let mut dirs: Vec<PathBuf> = menus.into_iter().filter_map(|(root, name, id)| start_menu(root, name, id)).collect();
+    let mut links = vec![];
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let (p, kind) = (f.path(), f.file_type());
+            if kind.is_ok_and(|k| k.is_dir()) {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                links.push(p);
+            }
+        }
+    }
+    // Opening one takes up to 5 ms, and the one with its name is nearly always the right one.
+    let name = sender_name(id);
+    links.sort_by_key(|p| p.file_stem().is_none_or(|s| s.to_string_lossy() != name));
+    links.into_iter().find_map(|p| unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(p.as_os_str()), None).ok()?;
+        (prop(&i, &PKEY_AppUserModel_ID) == id).then(|| i.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID).ok())?
+    })
+}
+/// Whether the program behind it is built with Electron.
+pub fn is_electron(activator: &GUID) -> bool {
+    let key = format!(r"Software\Classes\CLSID\{{{activator:?}}}\LocalServer32");
+    let exe = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, ""));
+    let exe = exe.map(|e| e.strip_prefix('"').and_then(|e| e.split('"').next()).unwrap_or(&e).to_string());
+    exe.and_then(|e| Some(Path::new(&e).parent()?.join(r"resources\app.asar").is_file())).unwrap_or(false)
+}
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");

@@ -82,6 +82,19 @@ pub(super) fn update(h: HWND) {
     }
 }
 
+/// Before the control becomes smaller (its WM_WINDOWPOSCHANGING): its region goes first, or Windows' own dark bar, which it
+/// leaves out, showed in the strip between the new edge and the old one.
+pub(super) unsafe fn ahead(h: HWND, lp: LPARAM) {
+    let p = unsafe { &*(lp as *const WINDOWPOS) };
+    let Some([w, ht]) = CUT.with(|c| c.try_borrow().ok().and_then(|c| c.iter().find(|c| c.0 == h as isize).map(|c| c.1))) else { return };
+    if p.flags & SWP_NOSIZE != 0 { return; }
+    let (mut r, style) = (RECT::default(), unsafe { GetWindowLongW(h, GWL_STYLE) } as u32);
+    let bar = |on: u32, size| if style & on != 0 { unsafe { GetSystemMetrics(size) } } else { 0 };
+    unsafe { GetWindowRect(h, &mut r) };
+    let size = [w.min(p.cx - bar(WS_VSCROLL, SM_CXVSCROLL)).max(0), ht.min(p.cy - bar(WS_HSCROLL, SM_CYHSCROLL)).max(0)];
+    if (p.cx < r.right - r.left || p.cy < r.bottom - r.top) && size != [w, ht] { unsafe { cut(h, Some(size)) }; }
+}
+
 unsafe fn make(of: HWND, down: bool, parent: HWND) {
     unsafe {
         let class = wide(CLASS);

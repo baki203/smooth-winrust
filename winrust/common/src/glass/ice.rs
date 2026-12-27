@@ -44,6 +44,13 @@ impl Layer {
         self.grain.is_none() && self.corner.as_ref().is_none_or(|c| y >= c.side as i32 && self.h - 1 - y >= c.side as i32)
     }
 
+    /// From where to where nothing lies on the glass in any row: between the corners.
+    pub(super) fn gap(&self) -> (i32, i32) {
+        if self.grain.is_some() { return (0, 0); }
+        let side = self.corner.as_ref().map_or(0, |c| c.side as i32);
+        (side, (self.w - side).max(side))
+    }
+
     /// The layer's pixel at (x, y) of the window.
     pub(super) fn at(&self, x: i32, y: i32) -> u32 {
         let mut p = 0;
@@ -120,6 +127,8 @@ mod tests {
         for (x, y) in [(3, 3), (996, 3), (3, 696), (996, 696)] { assert!(l.at(x, y) >> 24 > 60, "{x},{y}: {:08x}", l.at(x, y)); }
         assert_eq!(l.at(3, 3), l.at(996, 696), "mirrored");
         assert_eq!(l.at(500, 350), 0);
+        let (from, to) = l.gap();
+        assert!((from..to).all(|x| l.at(x, 5) == 0) && l.at(from - 9, 5) | l.at(3, 3) != 0 && (from, to) == (300, 700));
         assert!(Layer::new(look("vereist"), 288, 312, 1.0, true).corner.unwrap().side == 150);
         // the next look has none: nothing is kept
         let l = Layer::new(look("dunkel"), 1000, 700, 1.0, false);

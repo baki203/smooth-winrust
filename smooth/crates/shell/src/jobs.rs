@@ -4,7 +4,7 @@ use smooth_core::agents::Agent;
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{is_shot, Picture, StashKind};
@@ -42,6 +42,12 @@ pub enum Msg {
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
     Icon(String, Option<Pixels>),
+    /// Nobody could say what the picture for this key is, or which apps there are (`LIST`).
+    Lost(String),
+    /// How the computer uses its power.
+    Power(Option<os::power::Mode>, Vec<os::power::Plan>),
+    /// A picture for the clipboard, by the number it has in the stash; `true` when it is to be pasted.
+    Ready(u64, Option<os::clipboard::Clip>, bool),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
     Apps(Vec<os::apps::App>),
@@ -165,7 +171,12 @@ fn app_of([id, name, target, place, kind, key, title, folder, icon, command]: [S
 /// The picture for a key, see `icons`.
 pub fn picture(link: &Link, key: String) {
     let (question, link) = (vec!["picture".into(), key.clone(), crate::icons::SIZE.load(SeqCst).to_string()], link.clone());
-    link.clone().helper.ask(question, move |a| link.send(Msg::Icon(key, a.pictures.into_iter().next().flatten())));
+    link.clone().helper.ask(question, move |a| {
+        link.send(match a {
+            Some(a) => Msg::Icon(key, a.pictures.into_iter().next().flatten()),
+            None => Msg::Lost(key),
+        })
+    });
 }
 /// What a program that sends notifications calls itself. Waits for the answer.
 pub fn sender_name(link: &Link) -> impl Fn(&str) -> String + Send + use<> {
@@ -173,7 +184,7 @@ pub fn sender_name(link: &Link) -> impl Fn(&str) -> String + Send + use<> {
     move |id| {
         let (tx, rx) = channel();
         helper.ask(vec!["name".into(), id.into()], move |a| {
-            let _ = tx.send(a.words.into_iter().next());
+            let _ = tx.send(a.and_then(|a| a.words.into_iter().next()));
         });
         rx.recv().ok().flatten().unwrap_or_default()
     }
@@ -184,9 +195,9 @@ pub fn sender_name(link: &Link) -> impl Fn(&str) -> String + Send + use<> {
 pub fn get(link: &Link, url: &str) -> windows::core::Result<String> {
     let (tx, rx) = channel();
     link.helper.ask(vec!["get".into(), url.into()], move |a| {
-        let _ = tx.send(a.words);
+        let _ = tx.send(a.map(|a| a.words));
     });
-    match rx.recv().unwrap_or_default().as_slice() {
+    match rx.recv().ok().flatten().unwrap_or_default().as_slice() {
         [text] => Ok(text.clone()),
         [why, code] => Err(windows::core::Error::new(windows::core::HRESULT(code.parse().unwrap_or(E_FAIL.0)), why)),
         _ => Err(E_FAIL.into()),
@@ -218,7 +229,7 @@ pub fn clips(link: &Link) -> Worker<()> {
             os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
             os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
             os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-            os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+            os::clipboard::Clip::Png(b) | os::clipboard::Clip::Both(b, _) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
         });
         if let Some(c) = c {
             link.send(Msg::Copied(c));
@@ -270,17 +281,65 @@ pub fn stats(link: &Link) -> Worker<Option<bool>> {
     })
 }
 
+/// What to do about power. Asking Windows for the mode takes 150 ms, so nobody waits for the answer.
+pub enum Power {
+    Look,
+    Mode(os::power::Mode),
+    Plan(u128),
+}
+static POWER: AtomicU64 = AtomicU64::new(0);
+pub fn powers(link: &Link) -> Worker<(u64, Power)> {
+    let link = link.clone();
+    Worker::new("power", move |all| {
+        let mut turn = 0;
+        for (n, p) in all {
+            turn = n;
+            match p {
+                Power::Look => {}
+                Power::Mode(m) => drop(os::power::set_mode(m)),
+                Power::Plan(id) => drop(os::power::set_plan(id)),
+            }
+        }
+        let (plans, mode) = (os::power::plans(), os::power::mode());
+        // Something else was chosen in the meantime. What was true before that must not come up again.
+        if POWER.load(SeqCst) == turn {
+            link.send(Msg::Power(mode, plans));
+        }
+    })
+}
+pub fn power(to: &Worker<(u64, Power)>, p: Power) {
+    to.send((POWER.fetch_add(1, SeqCst) + 1, p));
+}
+
+/// Get a picture of the stash ready for the clipboard. Programs want it in two forms, and a large one takes 30 ms and more.
+pub fn ready(link: &Link, id: u64, path: String, paste: bool) {
+    let link = link.clone();
+    thread("picture", move || {
+        let clip = std::fs::read(path).ok().map(os::clipboard::ready);
+        link.send(Msg::Ready(id, clip, paste));
+    });
+}
+
+/// Stands for the list of apps where something could not be found out.
+pub const LIST: &str = "";
 static APPS: AtomicU64 = AtomicU64::new(0);
 pub fn apps(link: &Link) {
     let turn = APPS.fetch_add(1, SeqCst) + 1;
     // Quick to read, so the bar does not wait for the list of apps to have its pins.
     let to = link.clone();
-    link.helper.ask(vec!["pins".into()], move |a| to.send(Msg::Pins(rows(a.words).map(|[id, program, file]| Shortcut { id, program, file }).collect())));
+    link.helper.ask(vec!["pins".into()], move |a| {
+        if let Some(a) = a {
+            to.send(Msg::Pins(rows(a.words).map(|[id, program, file]| Shortcut { id, program, file }).collect()));
+        }
+    });
     let to = link.clone();
     link.helper.ask(vec!["apps".into()], move |a| {
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
-            to.send(Msg::Apps(rows(a.words).map(app_of).collect()));
+            to.send(match a {
+                Some(a) => Msg::Apps(rows(a.words).map(app_of).collect()),
+                None => Msg::Lost(LIST.into()),
+            });
         }
     });
 }
@@ -332,7 +391,11 @@ pub fn describe(link: &Link, exe: String) {
 }
 pub fn recent(link: &Link) {
     let to = link.clone();
-    link.helper.ask(vec!["recent".into()], move |a| to.send(Msg::Recent(rows(a.words).map(|[name, path]| (name, path)).collect())));
+    link.helper.ask(vec!["recent".into()], move |a| {
+        if let Some(a) = a {
+            to.send(Msg::Recent(rows(a.words).map(|[name, path]| (name, path)).collect()));
+        }
+    });
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
@@ -370,7 +433,11 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(get(&link, &url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = match smooth_core::i18n::tongue() {
+        Tongue::English => "en",
+        Tongue::Polish => "pl",
+        Tongue::German => "de",
+    };
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(get(&link, &url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -523,7 +590,7 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
     let question = std::iter::once("wallpaper".to_string()).chain(numbers.map(|n| n.to_string())).collect();
     let to = link.clone();
     link.helper.ask(question, move |a| {
-        let mut p = a.pictures.into_iter().flatten();
+        let mut p = a.into_iter().flat_map(|a| a.pictures).flatten();
         let Some(small) = p.next() else { return };
         let accent = smooth_core::color::accent(&small.rgba());
         // The island for it is 74 units wide.

@@ -91,11 +91,13 @@ unsafe extern "system" fn hdr_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: 
             let mut ht: HDHITTESTINFO = std::mem::zeroed();
             ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             SendMessageW(h, HDM_HITTEST, 0, &mut ht as *mut _ as isize);
-            if ht.flags & HHT_ONDIVIDER != 0 {
+            if ht.flags & (HHT_ONDIVIDER | HHT_ONDIVOPEN) != 0 {
                 let list = GetParent(h);
-                let k = ht.iItem;
-                if m == WM_LBUTTONDOWN && (0..3).contains(&k) && columns_resizable(list) {
-                    let kleft: i32 = (0..k).map(|j| SendMessageW(list, LVM_GETCOLUMNWIDTH, j as usize, 0) as i32).sum();
+                let wide = |j: i32| SendMessageW(list, LVM_GETCOLUMNWIDTH, j as usize, 0) as i32;
+                // beside a column that did not fit the header names that one: the divider is the one before it
+                let k = (0..=ht.iItem.min(2)).rev().find(|&j| wide(j) > 0).unwrap_or(-1);
+                if m == WM_LBUTTONDOWN && k >= 0 && ht.iItem < 3 {
+                    let kleft: i32 = (0..k).map(wide).sum();
                     COLDIM.set(Some((k as usize, kleft)));
                     SetCapture(h);
                 }

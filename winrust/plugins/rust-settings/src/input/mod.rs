@@ -102,6 +102,7 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
             let s = if matches!(op, Op::Frames) { Switch::Glass } else { Switch::Corners };
             let _ = turn(s, !is_on(s));
         }
+        Op::Dialogs => drop(winrust_common::dialogs::turn(!winrust_common::dialogs::on())),
         Op::Primary => drop(display::make_primary()),
         Op::BarHere => {
             // the topbar reads the list once a second

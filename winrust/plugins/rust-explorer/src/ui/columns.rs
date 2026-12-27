@@ -1,60 +1,5 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use std::path::Path;
-
-/// Splits `total` px across three columns in proportion to `base`; the parts sum to `total` exactly.
-pub(crate) fn share(base: [i32; 3], total: i32) -> [i32; 3] {
-    let sum: i32 = base.iter().sum();
-    if sum <= 0 || total <= 0 { return [0; 3]; }
-    let mut out = base.map(|b| b * total / sum);
-    let mut left = total - out.iter().sum::<i32>();
-    for k in 0..3 {
-        if left <= 0 { break; }
-        out[k] += 1;
-        left -= 1;
-    }
-    out
-}
-
-/// Column widths for a list `avail` px wide (`want` is never below `min`): Name keeps at least `min_name` while the
-/// list has that much room and takes what the other three leave; the other three keep their current widths while
-/// there is room, else shrink together toward their minimums (the header and widest value they must show), and
-/// below that share what room is left. Rounding is settled so the four widths always sum to `avail`: the list
-/// never gets a horizontal scrollbar.
-pub(crate) fn column_widths(avail: i32, want: [i32; 3], min: [i32; 3], min_name: i32) -> [i32; 4] {
-    let avail = avail.max(0);
-    let sum: i32 = want.iter().sum();
-    let (name, room) = if avail - sum >= min_name {
-        (avail - sum, sum)
-    } else if avail >= min_name {
-        (min_name, avail - min_name)
-    } else {
-        (avail, 0)
-    };
-    let floor: i32 = min.iter().sum();
-    let rest = if room >= sum {
-        want
-    } else if room >= floor {
-        let spare = sum - floor;
-        let take = room - floor;
-        let mut r = [0i32; 3];
-        for k in 0..3 {
-            r[k] = min[k] + ((want[k] - min[k]) * take + spare / 2) / spare;
-        }
-        // rounding can leave the three a pixel over (or under) their room: move that pixel to a column with room
-        let mut diff = room - r.iter().sum::<i32>();
-        while diff != 0 {
-            let step = diff.signum();
-            let Some(k) = (0..3).find(|&k| if step > 0 { r[k] < want[k] } else { r[k] > min[k] }) else { break };
-            r[k] += step;
-            diff -= step;
-        }
-        r
-    } else {
-        share(min, room)
-    };
-    [name, rest[0], rest[1], rest[2]]
-}
 
 /// Name column takes what the other three leave, so the list never needs a horizontal scrollbar (Recycle Bin).
 pub unsafe fn fit_columns(list: HWND) {
@@ -67,8 +12,27 @@ pub unsafe fn fit_columns(list: HWND) {
 /// The list's client width already excludes the scrollbar. Leave the margin between it and the last divider.
 pub(crate) fn columns_right(client_width: i32) -> i32 { (client_width - list_margin()).max(0) }
 
-/// Fits the browser list's columns to its width: Name takes what the other three leave; the other three never get
-/// narrower than the header and widest value they must show, and the user can make them wider by dragging.
+thread_local! {
+    static DAY_MIN: Cell<i32> = const { Cell::new(0) }; // the least width of the date without its time (0: no such form)
+    static DAY_ONLY: Cell<bool> = const { Cell::new(false) }; // the dates stand without their time now
+    /// Widths dragged while not all columns had their full width, and the list width they are for. The widths of a wide
+    /// window (`COL_W`) stay as they are and come back with it.
+    static NARROW: Cell<Option<(i32, [i32; 4])>> = const { Cell::new(None) };
+}
+
+/// The column is narrow: it shows the day alone, under a short header.
+pub(crate) fn day_only() -> bool { DAY_ONLY.get() }
+/// "Date", for the short header and the status line.
+pub(crate) fn date_word() -> &'static str { t!("Дата", "Date", ja: "日付", pt: "Data", zh: "日期", es: "Fecha", de: "Datum", tr: "Tarih", tw: "日期", ko: "날짜", uk: "Дата") }
+
+/// The columns for a list `avail` px wide.
+fn fit_for(avail: i32) -> Fit {
+    let f = column_widths(avail, Wish { want: COL_W.get(), min: COL_MIN.get(), day: DAY_MIN.get() }, sc(NAME_LEAST));
+    match NARROW.get() { Some((at, w)) if at == avail => Fit { w, ..f }, _ => f }
+}
+
+/// Fits the browser list's columns to its width: Name takes what the other three leave; a column that would be cut goes
+/// as a whole (`colfit`), and the user can make the others wider by dragging.
 pub unsafe fn fit_browser_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
@@ -77,14 +41,14 @@ pub unsafe fn fit_browser_columns(list: HWND) {
 
 pub(crate) unsafe fn fit_browser_columns_w(list: HWND, client_width: i32) {
     if client_width <= 0 { return; } // not sized yet: the columns wait for the first WM_SIZE
-    let (mut want, mut min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
-    if want == [0; 3] {
-        want = [1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
-        min = want;
-    }
-    let widths = column_widths(columns_right(client_width), want, min, sc(200));
     let cur: [i32; 4] = [0, 1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
-    if widths == cur { return; }
+    if COL_W.get() == [0; 3] {
+        COL_W.set([cur[1], cur[2], cur[3]]);
+        COL_MIN.set(COL_W.get());
+    }
+    let Fit { w: widths, day } = fit_for(columns_right(client_width));
+    if widths == cur && DAY_ONLY.get() == day { return; }
+    DAY_ONLY.set(day);
     // all changed widths at once, then one complete repaint: a drag or a folder-size arrival never paints a column
     // beside an old layout or leaves an old divider line behind (that looked like ghosting on fast moves)
     SendMessageW(list, WM_SETREDRAW, 0, 0);
@@ -97,68 +61,32 @@ pub(crate) unsafe fn fit_browser_columns_w(list: HWND, client_width: i32) {
     InvalidateRect(list, ptr::null(), 0);
 }
 
-/// Column widths after the user drags the divider right of column `k` to `target` px. A column never goes below
-/// its minimum; a growing column takes the room from the columns to its right, which stop at their minimums (the
-/// divider stops there); a shrinking column gives the freed room to the column right of the divider. The four
-/// widths keep summing to the list width. None = nothing changes.
-pub(crate) fn resized(cur: [i32; 4], mins: [i32; 4], k: usize, target: i32) -> Option<[i32; 4]> {
-    if k >= 3 { return None; }
-    let old = cur[k];
-    let new = target.max(mins[k]);
-    if new == old { return None; }
-    let mut next = cur;
-    if new > old {
-        let (mut need, mut taken) = (new - old, 0);
-        for j in k + 1..4 {
-            let t = need.min(next[j] - mins[j]);
-            next[j] -= t;
-            need -= t;
-            taken += t;
-        }
-        if taken == 0 { return None; } // everything to the right is at its minimum
-        next[k] += taken;
-    } else {
-        next[k] = new;
-        next[k + 1] += old - new;
-    }
-    Some(next)
-}
-
-/// The list is wide enough for every column minimum, so the user can resize the columns.
-pub(crate) unsafe fn columns_resizable(list: HWND) -> bool {
-    let mut cr: RECT = std::mem::zeroed();
-    GetClientRect(list, &mut cr);
-    let min = COL_MIN.with(|c| c.get());
-    min != [0; 3] && columns_right(cr.right) >= sc(200) + min.iter().sum::<i32>()
-}
-
 /// Applies a divider drag on the list: column `k` goes to `target` px within the limits (see `resized`).
 pub unsafe fn resize_column(list: HWND, k: usize, target: i32) {
-    if k > 2 || !columns_resizable(list) { return; }
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
-    let min_name = sc(200);
-    let (want, min) = (COL_W.with(|c| c.get()), COL_MIN.with(|c| c.get()));
-    let cur = column_widths(columns_right(cr.right), want, min, min_name);
-    let mins = [min_name, min[0], min[1], min[2]];
-    if let Some(next) = resized(cur, mins, k, target) {
-        COL_W.set([next[1], next[2], next[3]]);
-        fit_browser_columns(list);
-    }
+    if cr.right <= 0 || COL_MIN.get() == [0; 3] { return; }
+    let avail = columns_right(cr.right);
+    let Fit { w: cur, day } = fit_for(avail);
+    let min = COL_MIN.get();
+    let mins = [sc(NAME_LEAST), if day { DAY_MIN.get() } else { min[0] }, min[1], min[2]];
+    let Some(next) = resized(cur, mins, k, target) else { return };
+    if NARROW.get().is_none() && [cur[1], cur[2], cur[3]] == COL_W.get() { COL_W.set([next[1], next[2], next[3]]); } else { NARROW.set(Some((avail, next))); }
+    fit_browser_columns(list);
 }
 
 /// Every digit as a zero, which no other is wider than: all plain dates are one text to measure, and all sizes of a length.
 fn zeros(s: &str) -> String { s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect() }
 
-/// What `date_text` gives for any day but today and yesterday, as `zeros` sees it.
-const PLAIN_DATE: &str = "0000-00-00 00:00";
-
 #[cfg(test)]
 #[test]
 fn older_dates_all_measure_the_same() {
-    assert_eq!(zeros(&friendly_date(days_ago(3))), PLAIN_DATE);
+    assert!(sample_dates().iter().any(|s| zeros(&shown_date(s)) == zeros(&friendly_date(days_ago(3)))));
     assert_eq!((zeros("12,3 MB"), zeros("Datei")), ("00,0 MB".into(), "Datei".into()));
 }
+
+/// Room around a size: `list_draw` starts 10 after the column's left edge and ends 24 (Glass) or 14 before its right one.
+fn size_pad() -> i32 { if frosted() { 36 } else { 24 } }
 
 /// Measures the header and the widest value of the Date modified, Type and Size columns: those widths are each
 /// column's minimum, so a column never shrinks below the text it shows. With `keep` the widths the user dragged
@@ -171,6 +99,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
     let (f_reg, f_bold) = (list_fonts().1 as HFONT, font(body_px(), 600, ui_face()) as HFONT); // the detail font is cached
     let search = searching();
     let drives = ST.with_borrow(|st| this_pc(&st.dir)) && !search;
+    let mut day = 0;
     let sorted = if drives { 4 } else { SORT_COL.load(Relaxed).min(3) }; // This PC draws no sort arrow
     let mut min = [0i32; 3];
     for (k, m) in min.iter_mut().enumerate() {
@@ -185,6 +114,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
         if sorted == i { label.push_str(if SORT_ASC.load(Relaxed) { "  \u{2191}" } else { "  \u{2193}" }); }
         let old = SelectObject(dc, if sorted == i { f_bold } else { f_reg } as HGDIOBJ);
         *m = label_width(dc, &label) + sc(if frosted() { 36 } else { 22 });
+        if k == 0 && !drives { day = label_width(dc, &format!("{}{}", date_word(), if sorted == i { "  \u{2193}" } else { "" })) + sc(if frosted() { 36 } else { 22 }); }
         SelectObject(dc, old);
     }
     let old = SelectObject(dc, f_reg as HGDIOBJ);
@@ -197,27 +127,32 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
         min[k] = min[k].max(width.min(sc(280)));
     };
     let (days, plain) = (days_now(), days_ago(3)); // one "today" for every row measured; before `plain` a day has no name
+    let mut older = false; // days without a name: all as wide as one of the samples
     ST.with_borrow(|st| {
         for r in st.rows.iter().filter(|r| !r.hdr).take(2000) {
             if drives {
                 fit(0, &drive_text(&r.name, 1), 18);
                 fit(1, &drive_text(&r.name, 2), 18);
-                fit(2, &drive_text(&r.name, 3), 24);
+                fit(2, &drive_text(&r.name, 3), size_pad());
             } else {
-                fit(0, &if r.time != 0 && r.time < plain { PLAIN_DATE.into() } else { friendly_date_in(date_text(r.time), &days) }, 18);
-                let kind = if search && Path::new(&r.name).is_absolute() {
-                    Path::new(&r.name).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())
-                } else { type_text(&r.name, r.dir) };
-                fit(1, &kind, 18);
-                if r.size != SIZE_UNKNOWN { fit(2, &size_text(r.size), 24); }
+                if r.time != 0 && r.time < plain { older = true; } else { fit(0, &friendly_date_in(date_text(r.time), &days), 18); }
+                fit(1, &type_text(&r.name, r.dir), 18);
+                if r.size != SIZE_UNKNOWN { fit(2, &size_text(r.size), size_pad()); }
             }
         }
     });
+    if older { sample_dates().iter().for_each(|s| fit(0, &shown_date(s), 18)); }
+    if day > 0 {
+        // also "Today" and "Yesterday": which days the folder shows changes at midnight, the width need not
+        let days = sample_dates().into_iter().map(|s| shown_day(&s)).chain([friendly_day(date_text(days_ago(0))), friendly_day(date_text(days_ago(1)))]);
+        day = day.max(days.map(|s| label_width(dc, &zeros(&s)) + sc(18)).max().unwrap_or(0));
+    }
+    DAY_MIN.set(day);
     SelectObject(dc, old);
     ReleaseDC(list, dc);
     DeleteObject(f_bold as HGDIOBJ);
     let prev = COL_W.with(|c| c.get());
-    COL_MIN.set(min);
+    if COL_MIN.replace(min) != min || !keep { NARROW.set(None); }
     COL_W.set(if keep { [prev[0].max(min[0]), prev[1].max(min[1]), prev[2].max(min[2])] } else { min });
     fit_browser_columns(list);
 }
@@ -229,12 +164,13 @@ pub unsafe fn folder_size_fits(list: HWND, size: u64) {
     let dc = GetDC(list);
     let f = list_fonts().1 as HFONT; // the cached detail font: one of these arrives per folder
     let old = SelectObject(dc, f as HGDIOBJ);
-    let width = (label_width(dc, &size_text(size)) + sc(if frosted() { 36 } else { 24 })).min(sc(280));
+    let width = (label_width(dc, &size_text(size)) + sc(size_pad())).min(sc(280));
     SelectObject(dc, old);
     ReleaseDC(list, dc);
     let mut min = COL_MIN.with(|c| c.get());
     if width <= min[2] { return; }
     min[2] = width;
+    NARROW.set(None);
     let mut want = COL_W.with(|c| c.get());
     want[2] = want[2].max(width);
     COL_MIN.set(min);

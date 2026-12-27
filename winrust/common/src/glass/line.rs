@@ -16,13 +16,11 @@ pub(crate) const WIDE: f32 = 1.5;
 
 struct Line { over: isize, h: HWND, _target: DesktopWindowTarget, root: ContainerVisual, all: ShapeVisual, night: ShapeVisual, clip: CompositionRoundedRectangleGeometry, shape: CompositionRoundedRectangleGeometry, stroke: CompositionSpriteShape, dark: CompositionRoundedRectangleGeometry, shade: CompositionSpriteShape }
 
-/// From the round line out to Windows' own corner, along the diagonal.
-const GAP: f32 = 6.6;
 /// Windows' shadow reaches this far under the edge, with corners of its own there.
-const UNDER: f32 = 2.0;
-const UNDER_ROUND: f32 = 5.0;
-/// The shadow of Windows right at the edge, measured at the top and the bottom: of the window in front and of others.
-const SHADOW: [(u8, u8); 2] = [(48, 112), (26, 62)];
+const UNDER: f32 = 1.0;
+const UNDER_ROUND: f32 = 6.0;
+/// The shadow of Windows right at the edge of a dark window, measured at the top and the bottom.
+const SHADOW: [u8; 2] = [48, 112];
 
 impl Drop for Line {
     fn drop(&mut self) { unsafe { DestroyWindow(self.h) }; }
@@ -42,10 +40,14 @@ impl Line {
             stroke.SetStrokeThickness(WIDE)?;
             let dark = c.CreateRoundedRectangleGeometry()?;
             let shade = c.CreateSpriteShapeWithGeometry(&dark)?;
-            shade.SetStrokeThickness(GAP)?;
             let (root, night, clip) = (c.CreateContainerVisual()?, c.CreateShapeVisual()?, c.CreateRoundedRectangleGeometry()?);
             night.Shapes()?.Append(&shade)?;
             night.SetClip(&c.CreateGeometricClipWithGeometry(&clip)?)?;
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            for (at, a) in [0.0, 1.0].into_iter().zip(SHADOW) { b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 0, G: 0, B: 0 })?)?; }
+            shade.SetStrokeBrush(&b)?;
             all.Shapes()?.Append(&stroke)?;
             root.Children()?.InsertAtTop(&night)?;
             root.Children()?.InsertAtTop(&all)?;
@@ -60,37 +62,21 @@ impl Line {
         let half = WIDE / 2.0;
         let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         for v in [self.root.cast::<Visual>()?, self.all.cast()?, self.night.cast()?] { v.SetSize(Vector2 { X: w, Y: h })?; }
-        self.clip.SetOffset(Vector2 { X: UNDER, Y: UNDER })?;
-        self.clip.SetSize(Vector2 { X: w - UNDER * 2.0, Y: h - UNDER * 2.0 })?;
+        self.clip.SetOffset(Vector2 { X: UNDER, Y: UNDER * 2.0 })?; // one row of the frame lies above the picture
+        self.clip.SetSize(Vector2 { X: w - UNDER * 2.0, Y: h - UNDER * 3.0 })?;
         self.clip.SetCornerRadius(Vector2 { X: UNDER_ROUND, Y: UNDER_ROUND })?;
         self.shape.SetOffset(Vector2 { X: half, Y: half })?;
         self.shape.SetSize(Vector2 { X: w - WIDE, Y: h - WIDE })?;
+        let gap = ((radius - 8).max(1) as f32 * (2f32.sqrt() - 1.0)).ceil(); // out to Windows' own corner, along the diagonal
+        self.shade.SetStrokeThickness(gap)?;
         // a wide stroke just outside the arc: only what lies in the corners is inside this window
-        self.dark.SetOffset(Vector2 { X: -GAP / 2.0, Y: -GAP / 2.0 })?;
-        self.dark.SetSize(Vector2 { X: w + GAP, Y: h + GAP })?;
-        self.dark.SetCornerRadius(Vector2 { X: radius as f32 + GAP / 2.0, Y: radius as f32 + GAP / 2.0 })?;
-        self.shaded(unsafe { GetForegroundWindow() } as isize == self.over)?;
+        self.dark.SetOffset(Vector2 { X: -gap / 2.0, Y: -gap / 2.0 })?;
+        self.dark.SetSize(Vector2 { X: w + gap, Y: h + gap })?;
+        self.dark.SetCornerRadius(Vector2 { X: radius as f32 + gap / 2.0, Y: radius as f32 + gap / 2.0 })?;
         let round = (radius as f32 - half).max(0.0);
         self.shape.SetCornerRadius(Vector2 { X: round, Y: round })?;
         self.stroke.SetStrokeBrush(&maker()?.CreateColorBrushWithColor(Color { A: 255, R: color as u8, G: (color >> 8) as u8, B: (color >> 16) as u8 })?)
     }
-}
-
-impl Line {
-    fn shaded(&self, front: bool) -> Result<()> {
-        let c = maker()?;
-        let (top, bottom) = SHADOW[!front as usize];
-        let b = c.CreateLinearGradientBrush()?;
-        b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        for (at, a) in [(0.0, top), (1.0, bottom)] { b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 0, G: 0, B: 0 })?)?; }
-        self.shade.SetStrokeBrush(&b)
-    }
-}
-
-/// Another window came to the front: the shadows of Windows change with it.
-pub(super) fn front(h: HWND) {
-    LINES.with(|l| if let Ok(l) = l.try_borrow() { for l in l.iter() { let _ = l.shaded(l.over == h as isize); } });
 }
 
 /// Draws the line along the edge `r` (screen pixels) of `h`, right above that window. False: Windows cannot.
@@ -104,16 +90,15 @@ pub(super) fn around(h: HWND, r: RECT, radius: i32, color: u32) -> bool {
         let Some(l) = l.iter().find(|l| l.over == h as isize) else { return false };
         if l.place(r, radius, color).is_err() { return false; }
         unsafe {
-            let top = |h: HWND| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
-            let mut above = GetWindow(h, GW_HWNDPREV);
-            if above == l.h { above = GetWindow(above, GW_HWNDPREV); }
-            // behind the last window that always stays in front only if the program's window is one of them
-            let after = if above.is_null() || top(above) != top(h) { if top(h) { HWND_TOPMOST } else { HWND_TOP } } else { above };
+            let after = super::grip::right_above(h, |o| o == l.h || super::grip::is(o));
             SetWindowPos(l.h, after, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         }
         true
     })
 }
+
+/// The line of `h`.
+pub(super) fn of(h: HWND) -> Option<HWND> { LINES.with(|l| l.try_borrow().ok().and_then(|l| l.iter().find(|l| l.over == h as isize).map(|l| l.h))) }
 
 pub(super) fn gone(h: HWND) {
     // dropped outside the borrow: destroying a window sends messages

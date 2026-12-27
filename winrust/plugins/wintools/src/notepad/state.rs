@@ -2,7 +2,7 @@ use super::codec::Enc;
 use crate::{draw::{self, Font}, gui::*, richedit::*, theme};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use windows_sys::Win32::Graphics::Gdi::*;
 use winrust_common::{style::pal, t, tf};
 
@@ -14,7 +14,7 @@ pub(super) struct Doc {
     pub(super) enc: Enc,
     pub(super) lf: bool, // the file used bare \n
     // the file's bytes when it was last opened or saved here; shared, since titles and the status line clone the tab on every keystroke
-    pub(super) disk: Option<Rc<[u8]>>,
+    pub(super) disk: Option<Arc<[u8]>>,
     // Immutable session payload IDs currently persisted on disk; 0 means unwritten/dirty.
     pub(super) text_id: u64,
     pub(super) base_id: u64,
@@ -25,8 +25,9 @@ pub(super) struct Doc {
 /// Where the text of a restored tab is until the tab is shown for the first time (a big session opens at once this way).
 #[derive(Clone)]
 pub(super) enum Wait {
-    Text(Rc<str>),
+    Text(Arc<str>),
     Disk, // Doc::disk has it
+    Gone, // the file could not be read
 }
 
 /// The first line with something in it, as a tab name.
@@ -51,22 +52,6 @@ thread_local! {
     pub(super) static NEXT_DOC_ID: Cell<u64> = const { Cell::new(1) };
 }
 
-pub(super) fn alloc_payload_id() -> u64 {
-    let mut id = NEXT_DOC_ID.get();
-    loop {
-        if id == 0 || id == u64::MAX {
-            id = 1;
-        }
-        let next = if id >= u64::MAX - 1 { 1 } else { id + 1 };
-        let in_use = DOCS.with_borrow(|all| all.iter().any(|d| d.text_id == id || d.base_id == id));
-        if !in_use {
-            NEXT_DOC_ID.set(next);
-            return id;
-        }
-        id = next;
-    }
-}
-
 pub(super) fn main_h() -> HWND {
     MAIN_H.get() as HWND
 }
@@ -84,19 +69,17 @@ pub(super) fn modified(e: HWND) -> bool {
 }
 
 pub(super) fn name(d: &Doc) -> String {
-    d.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| if !d.first.is_empty() { d.first.to_string() } else { t!("Без имени", "Untitled", tw: "未命名", uk: "Без імені", es: "Sin título", de: "Unbenannt").into() }, |n| n.to_string_lossy().into_owned())
+    let n = d.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| if !d.first.is_empty() { d.first.to_string() } else { t!("Без имени", "Untitled", tw: "未命名", uk: "Без імені", es: "Sin título", de: "Unbenannt").into() }, |n| n.to_string_lossy().into_owned());
+    if matches!(d.wait, Some(Wait::Gone)) { format!("{n} ({})", t!("нет файла", "missing", tw: "找不到", uk: "немає файлу", es: "falta", de: "fehlt")) } else { n }
 }
 
-/// The first line in the edit, without copying the whole text (runs at every key).
+/// The first line in the edit, without copying the whole text (runs at every key). Not asked for by line: in an edit that
+/// has no width yet each letter is one.
 fn first_of(e: HWND) -> Rc<str> {
-    for line in 0..20 {
-        let mut b = [0u16; 128];
-        b[0] = 127;
-        let n = send(e, EM_GETLINE, line, b.as_mut_ptr() as isize) as usize;
-        let s = first_line(&String::from_utf16_lossy(&b[..n.min(127)]));
-        if !s.is_empty() { return s; }
-    }
-    "".into()
+    let mut b = [0u16; 512];
+    let mut r = TEXTRANGEW { chrg: CHARRANGE { cpMin: 0, cpMax: b.len() as i32 - 1 }, lpstrText: b.as_mut_ptr() };
+    let n = send(e, EM_GETTEXTRANGE, 0, &mut r as *mut _ as isize) as usize;
+    first_line(&String::from_utf16_lossy(&b[..n.min(b.len())]).replace('\r', "\n"))
 }
 
 pub(super) fn titles() {

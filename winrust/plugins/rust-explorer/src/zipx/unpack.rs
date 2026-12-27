@@ -21,6 +21,10 @@ pub(super) fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> O
     let mut f = File::open(archive).map_err(|e| e.to_string())?;
     let mut entries = vec![];
     central_directory(&mut f, |name, e| entries.push((name.into_owned(), e))).map_err(|e| e.to_string())?;
+    // a name that leads out of the folder refuses the whole archive, before anything is made
+    for (name, _) in &entries {
+        if let Some(rel) = pick(name) { safe_path(out, &rel)?; }
+    }
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let (mut size, mut dirs, mut files, mut again) = (0, vec![], vec![], vec![]);
     let (mut seen, mut made) = (HashSet::new(), HashSet::from([out.to_path_buf()]));

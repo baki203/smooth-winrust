@@ -1,4 +1,5 @@
 use crate::autostart::{autostart, launch};
+use crate::dialogs::Dialogs;
 use crate::overlay::{start_app_runtime, start_shell_explorer};
 use crate::restarts::Restarts;
 use crate::{NO_WINDOW, quiet};
@@ -223,7 +224,9 @@ pub(crate) fn hotkey_loop() {
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
 pub(crate) fn supervise() {
     let (mut bar, mut misses) = (Restarts::new(Instant::now()), 0);
+    let mut dialogs = Dialogs::new(Instant::now());
     loop {
+        dialogs.keep();
         unsafe { EnumWindows(Some(park), 0) };
         if bar_up() { misses = 0; } else { misses += 1; }
         if misses >= 6 { // ~6 s: the loop ticks every second now

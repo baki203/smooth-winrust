@@ -127,6 +127,7 @@ unsafe fn convert(h: HWND, to: HDC, r: RECT, src: HDC, dx: i32, dy: i32, raw_onl
                 return;
             };
             let ground = tinted(tint, 255);
+            let gap = (layer.gap().0 - at.x - r.left, layer.gap().1 - at.x - r.left); // of the strip
             let mut y = r.top;
             while y < r.bottom {
                 let n = (r.bottom - y).min(ROWS);
@@ -135,11 +136,12 @@ unsafe fn convert(h: HWND, to: HDC, r: RECT, src: HDC, dx: i32, dy: i32, raw_onl
                 for k in 0..n {
                     let row = std::slice::from_raw_parts_mut(s.bits.add((k * s.w) as usize), w as usize);
                     let (wy, bare) = (at.y + y + k, layer.bare(at.y + y + k));
-                    if bare && !raw_only { unmix.row(row); }
-                    let mut last = (0u32, 0u32); // the same colour again and again
-                    for (i, p) in row.iter_mut().enumerate().take(if bare && !raw_only { 0 } else { usize::MAX }) {
+                    let (from, to) = if bare { (0, w as usize) } else { (gap.0.clamp(0, w) as usize, gap.1.clamp(0, w) as usize) };
+                    if !raw_only { unmix.row(&mut row[from..to]); }
+                    let mut last = (0u32, unmix.pixel(0)); // the same colour again and again
+                    for (i, p) in row.iter_mut().enumerate().filter(|(i, _)| raw_only || !(from..to).contains(i)) {
                         if raw_only && (*p >> 24 != 0 || *p == 0) { continue; }
-                        if last.0 != *p || i == 0 { last = (*p, unmix.pixel(*p)); }
+                        if last.0 != *p { last = (*p, unmix.pixel(*p)); }
                         *p = if bare { last.1 } else { over(last.1, layer.at(at.x + r.left + i as i32, wy)) };
                     }
                     if !raw_only {

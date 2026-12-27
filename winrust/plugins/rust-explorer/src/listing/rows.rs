@@ -1,6 +1,6 @@
 //! rust-explorer: formatting, reading, diffing, and refreshing folder rows.
 
-use super::{auto_sizes_marker, group_by, sort_and_regroup, sort_rows};
+use super::{auto_sizes_marker, decimal, group_by, sort_and_regroup, sort_rows};
 use crate::*;
 
 /// The list is sorted by Size and folder sizes keep arriving: sort again, with the selection and the focus kept on
@@ -51,9 +51,11 @@ pub(crate) fn type_text(name: &str, dir: bool) -> String {
 /// Explorer shows file sizes in KB; the bigger ones read better in MB / GB.
 pub(crate) fn size_text(b: u64) -> String {
     const MB: u64 = 1 << 20;
-    if b < MB { format!("{} KB", b.div_ceil(1024)) } else if b < 1 << 30 { format!("{:.1} MB", b as f64 / MB as f64) } else { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) }
+    if b < MB { return format!("{} KB", b.div_ceil(1024)); }
+    decimal(if b < 1 << 30 { format!("{:.1} MB", b as f64 / MB as f64) } else { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) })
 }
 
+/// `2026-12-24 09:48`, to compare and to cut; `shown_date` writes it for the user.
 pub(crate) fn date_text(ft: u64) -> String {
     use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}};
     if ft == 0 { return String::new(); }

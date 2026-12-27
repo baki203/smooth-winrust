@@ -51,7 +51,7 @@ unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked:
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn insert_as(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU, off: bool) {
-    let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
+    let label: Vec<u16> = keys_in(label, winrust_common::lang!()).encode_utf16().chain([0]).collect();
     let mut e = Box::new(Entry { msaa_sig: 0xAA0D_F00D, msaa_len: label.len() as u32 - 1, msaa_text: ptr::null(), label, glyph, checked, shell: false, default: false, bitmap: ptr::null_mut(), icon: None, width: None, checkmarks: [ptr::null_mut(); 2], sep, sub: !sub.is_null(), off });
     e.msaa_text = e.label.as_ptr();
     let mut mi: MENUITEMINFOW = std::mem::zeroed();
@@ -231,6 +231,13 @@ fn ours<'a>(ctl: u32, data: usize) -> Option<&'a Entry> {
     }
     let p = ITEMS.with_borrow(|v| v.iter().map(|e| &**e as *const Entry).find(|&p| p as usize == data))?;
     Some(unsafe { &*p }) // boxed: stays put until `track` clears the list, after the menu is gone
+}
+
+/// The shortcut after the tab with the names the keys have on the user's keyboard.
+fn keys_in(label: &str, lang: winrust_common::Lang) -> std::borrow::Cow<'_, str> {
+    let Some((text, keys)) = label.split_once('\t').filter(|_| lang == winrust_common::Lang::De) else { return label.into() };
+    let german = |k| match k { "Ctrl" => "Strg", "Shift" => "Umschalt", "Del" | "Delete" => "Entf", "Ins" | "Insert" => "Einfg", "Home" => "Pos1", "End" => "Ende", "PgUp" => "Bild auf", "PgDn" => "Bild ab", "Enter" => "Eingabe", "Space" => "Leertaste", k => k };
+    format!("{text}\t{}", keys.split('+').map(german).collect::<Vec<_>>().join("+")).into()
 }
 
 /// Label and shortcut (after a tab) of a row. Our own items can carry a shortcut too, e.g. "New folder\tCtrl+Shift+N".

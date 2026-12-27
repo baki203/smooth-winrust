@@ -2,6 +2,8 @@
 use std::{fs, io, os::windows::fs::MetadataExt, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicUsize, Ordering::Relaxed}, mpsc}};
 use windows_sys::Win32::{Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM}, UI::{Shell::StrCmpLogicalW, WindowsAndMessaging::PostMessageW}};
 
+use super::Mode;
+
 pub struct Row {
     pub name: String,
     pub dir: bool,
@@ -46,18 +48,19 @@ fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
 pub enum Result {
     Folder(PathBuf, Vec<Row>),
     File(PathBuf),
+    Replace(PathBuf, PathBuf), // the file to save and the one it would replace
     Failed,
 }
 
 pub struct Reader {
     generation: Arc<AtomicUsize>,
-    send: mpsc::Sender<(usize, PathBuf, bool)>,
+    send: mpsc::Sender<(usize, PathBuf, Option<Mode>)>,
     receive: mpsc::Receiver<(usize, Result)>,
 }
 
 impl Reader {
-    pub fn new(window: isize) -> io::Result<Self> {
-        let (send, rx) = mpsc::channel::<(usize, PathBuf, bool)>();
+    pub fn new(window: isize, masks: Vec<String>) -> io::Result<Self> {
+        let (send, rx) = mpsc::channel::<(usize, PathBuf, Option<Mode>)>();
         let (tx, receive) = mpsc::channel();
         let generation = Arc::new(AtomicUsize::new(0));
         let current = generation.clone();
@@ -65,7 +68,16 @@ impl Reader {
             while let Ok((id, path, accept)) = rx.recv() {
                 let stale = || current.load(Relaxed) != id;
                 if stale() { continue; }
-                let result = if accept && path.is_file() {
+                let done = match accept {
+                    Some(Mode::Open) => path.is_file(),
+                    Some(Mode::Folder) => path.is_dir(),
+                    Some(Mode::Save) => !path.is_dir() && path.is_absolute() && path.parent().is_some_and(Path::is_dir),
+                    None => false,
+                };
+                let old = if done && accept == Some(Mode::Save) { super::names::victim(&path, &masks) } else { None };
+                let result = if let Some(old) = old {
+                    Result::Replace(path, old)
+                } else if done {
                     Result::File(path)
                 } else {
                     match scan(&path, stale) {
@@ -82,7 +94,8 @@ impl Reader {
         Ok(Self { generation, send, receive })
     }
 
-    pub fn request(&self, path: PathBuf, accept: bool) -> bool {
+    /// Reads the folder `path`; with `accept`, a path that answers the dialog comes back as the answer instead.
+    pub fn request(&self, path: PathBuf, accept: Option<Mode>) -> bool {
         let id = self.generation.fetch_add(1, Relaxed)+1;
         self.send.send((id, path, accept)).is_ok()
     }
@@ -112,9 +125,9 @@ mod tests {
 
     #[test]
     fn stale_and_failed_requests_do_not_publish_old_rows() {
-        let r = Reader::new(0).unwrap();
-        for _ in 0..64 { assert!(r.request(std::env::temp_dir(), false)); }
-        assert!(r.request(PathBuf::new(), false));
+        let r = Reader::new(0, vec![]).unwrap();
+        for _ in 0..64 { assert!(r.request(std::env::temp_dir(), None)); }
+        assert!(r.request(PathBuf::new(), None));
         let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
         loop {
             if let Some(item) = r.next() { assert!(matches!(item, Result::Failed)); return; }

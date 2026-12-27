@@ -15,6 +15,13 @@ pub enum Clip {
     Image(Pixels),
     /// A picture as a PNG file has it, with whatever is transparent in it.
     Png(Vec<u8>),
+    /// The same, and once more as a bitmap, because half of all programs know only one of them.
+    Both(Vec<u8>, Vec<u8>),
+}
+/// A picture as programs want it. A large one takes a while.
+pub fn ready(png: Vec<u8>) -> Clip {
+    let plain = crate::image::decode(&png, 0).map(|p| as_dib(&p)).unwrap_or_default();
+    Clip::Both(png, plain)
 }
 
 struct Open;
@@ -221,10 +228,10 @@ pub fn write(owner: isize, c: &Clip) -> bool {
                 put(CF_HDROP.0 as u32, &b)
             }
             Clip::Image(p) => put(CF_DIB.0 as u32, &as_dib(p)),
-            // Both, because half of all programs know only one of them.
-            Clip::Png(b) => {
-                let plain = crate::image::decode(b, 0).is_ok_and(|p| put(CF_DIB.0 as u32, &as_dib(&p)));
-                put(RegisterClipboardFormatW(PNG), b) || plain
+            Clip::Png(b) => put(RegisterClipboardFormatW(PNG), b),
+            Clip::Both(png, plain) => {
+                let plain = !plain.is_empty() && put(CF_DIB.0 as u32, plain);
+                put(RegisterClipboardFormatW(PNG), png) || plain
             }
         }
     }
@@ -233,6 +240,20 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_picture_is_ready_in_both_forms() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::util::thread("test", move || {
+            let f = std::env::temp_dir().join(format!("smooth-ready-{}.png", std::process::id()));
+            crate::image::save_png(&f, &Pixels { w: 2, h: 2, bgra: vec![255; 16] }).unwrap();
+            let png = std::fs::read(&f).unwrap();
+            let _ = std::fs::remove_file(&f);
+            tx.send((ready(png.clone()), ready(vec![1, 2, 3]), png)).unwrap();
+        });
+        let (good, bad, png) = rx.recv().unwrap();
+        assert!(matches!(good, Clip::Both(a, b) if a == png && b.len() == 40 + 16));
+        assert!(matches!(bad, Clip::Both(_, b) if b.is_empty()));
+    }
     #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.

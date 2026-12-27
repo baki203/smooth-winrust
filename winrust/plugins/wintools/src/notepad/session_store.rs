@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const DISABLED_FILE: &str = "disabled.txt";
 const MANIFEST_FILE: &str = "session.tsv";
@@ -21,7 +22,7 @@ pub(super) struct SaveTab {
     pub(super) lf: bool,
     pub(super) modified: bool,
     pub(super) text: Payload<String>,
-    pub(super) disk: Payload<Vec<u8>>,
+    pub(super) disk: Payload<Arc<[u8]>>,
 }
 
 pub(super) struct LoadedTab {
@@ -213,8 +214,9 @@ fn parse_manifest_id(s: &str) -> Option<u64> {
     s.parse::<u64>().ok()
 }
 
+/// What was typed into a file of MAX makes its text larger, and UTF-16 becomes longer in UTF-8: a tab left out here is lost.
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
-    if fs::metadata(path).ok()?.len() > MAX {
+    if fs::metadata(path).ok()?.len() > 8 * MAX {
         return None;
     }
     fs::read(path).ok()
@@ -311,7 +313,7 @@ mod tests {
         let weird_path = PathBuf::from("C:\\Notes\\tab\there\\line\nbreak\\cr\rhere\\a.txt");
         let tabs = vec![
             SaveTab { path: None, enc: Enc::Utf8, lf: true, modified: true, text: Payload::Write(1, "scratch\nnote".into()), disk: Payload::Absent },
-            SaveTab { path: Some(weird_path.clone()), enc: Enc::Utf16Le, lf: false, modified: true, text: Payload::Write(2, "edited".into()), disk: Payload::Write(3, b"orig".to_vec()) },
+            SaveTab { path: Some(weird_path.clone()), enc: Enc::Utf16Le, lf: false, modified: true, text: Payload::Write(2, "edited".into()), disk: Payload::Write(3, b"orig".as_slice().into()) },
             SaveTab { path: Some(PathBuf::from(r"C:\Notes\clean.txt")), enc: Enc::Utf8Bom, lf: false, modified: false, text: Payload::Absent, disk: Payload::Absent },
         ];
         save_session_in(&dir.0, 2, &tabs).unwrap();
@@ -376,14 +378,14 @@ mod tests {
         let dir = TempDir::new("cow");
         let a = PathBuf::from(r"C:\Notes\a.txt");
         let b = PathBuf::from(r"C:\Notes\b.txt");
-        let v1 = vec![SaveTab { path: Some(a.clone()), enc: Enc::Utf8, lf: false, modified: true, text: Payload::Write(1, "a-text".into()), disk: Payload::Write(2, b"a-base".to_vec()) }];
+        let v1 = vec![SaveTab { path: Some(a.clone()), enc: Enc::Utf8, lf: false, modified: true, text: Payload::Write(1, "a-text".into()), disk: Payload::Write(2, b"a-base".as_slice().into()) }];
         save_session_in(&dir.0, 0, &v1).unwrap();
 
         let reuse = vec![SaveTab { path: Some(a.clone()), enc: Enc::Utf8, lf: false, modified: true, text: Payload::Reuse(1), disk: Payload::Reuse(2) }];
         save_session_in(&dir.0, 0, &reuse).unwrap();
 
         let partial_fail = vec![
-            SaveTab { path: Some(b), enc: Enc::Utf8, lf: false, modified: true, text: Payload::Write(3, "b-text".into()), disk: Payload::Write(4, b"b-base".to_vec()) },
+            SaveTab { path: Some(b), enc: Enc::Utf8, lf: false, modified: true, text: Payload::Write(3, "b-text".into()), disk: Payload::Write(4, b"b-base".as_slice().into()) },
             SaveTab { path: None, enc: Enc::Utf8, lf: false, modified: true, text: Payload::Reuse(99), disk: Payload::Absent },
         ];
         assert_eq!(save_session_in(&dir.0, 0, &partial_fail).unwrap_err().kind(), ErrorKind::NotFound);

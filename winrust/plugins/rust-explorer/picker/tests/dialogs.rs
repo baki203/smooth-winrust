@@ -1,0 +1,122 @@
+//! Saves real files through our dialog in place of Windows' own, on a private desktop: the new dialog and the old one, with
+//! programs that ask before they replace a file and ones that do not.
+use std::{fs, path::{Path, PathBuf}, ptr::{null, null_mut}, thread, time::{Duration, Instant}};
+use windows_sys::{core::w, Win32::{Foundation::*, System::{StationsAndDesktops::*, Threading::*}, UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::{VK_RETURN, VK_RIGHT}, WindowsAndMessaging::*}}};
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+unsafe extern "system" fn hook(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> usize { 0 }
+
+/// A program that saves "new" where the dialog says; also gives the file type chosen.
+unsafe fn save_as(dir: &Path, name: &str, flags: u32) -> Option<(PathBuf, u32)> {
+    let (dir, filter, mut file) = (wide(dir.to_str().unwrap()), wide("Text (*.txt)\0*.txt\0Bilder (*.png)\0*.png\0"), vec![0u16; 1024]);
+    file[..name.len()].copy_from_slice(&wide(name)[..name.len()]);
+    let mut o = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32, lpstrFilter: filter.as_ptr(), nFilterIndex: 1, lpstrFile: file.as_mut_ptr(), nMaxFile: 1024,
+        lpstrInitialDir: dir.as_ptr(), lpstrDefExt: w!("txt"), Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | flags,
+        lpfnHook: if flags & OFN_ENABLEHOOK != 0 { Some(hook) } else { None }, ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut o) } == 0 { return None; }
+    let path = PathBuf::from(String::from_utf16_lossy(&file[..file.iter().position(|&c| c == 0).unwrap()]));
+    fs::write(&path, "new").unwrap();
+    Some((path, o.nFilterIndex))
+}
+
+fn wait(class: windows_sys::core::PCWSTR) -> HWND {
+    let start = Instant::now();
+    loop {
+        let h = unsafe { FindWindowW(class, null()) };
+        if !h.is_null() && unsafe { IsWindowVisible(h) } != 0 { return h; }
+        assert!(start.elapsed().as_secs() < 10, "no window of ours");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Our dialog once its list is there.
+fn ours() -> HWND {
+    let h = wait(w!("WinRust.OpenPicker"));
+    while unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(GetDlgItem(h, 1003)) } == 0 { thread::sleep(Duration::from_millis(5)); }
+    thread::sleep(Duration::from_millis(100));
+    h
+}
+
+fn press(h: HWND, id: i32) { unsafe { PostMessageW(h, WM_COMMAND, id as _, 0) }; }
+
+/// "No" has the keyboard in the question.
+fn answer(yes: bool) {
+    let h = wait(w!("WinRustGlassAsk"));
+    unsafe {
+        if yes { PostMessageW(h, WM_KEYDOWN, VK_RIGHT as _, 0); }
+        PostMessageW(h, WM_KEYDOWN, VK_RETURN as _, 0);
+        while IsWindow(h) != 0 { thread::sleep(Duration::from_millis(5)); }
+    }
+}
+
+#[test]
+#[ignore = "creates an isolated Windows desktop"]
+fn saves_through_ours_and_never_replaces_unasked() {
+    let root = std::env::temp_dir().join(format!("winrust-dialogs-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    unsafe {
+        std::env::set_var("WINRUST_STYLE", "glass"); // the question is a window of ours
+        let name = format!("WinRustDialogs{}", std::process::id());
+        let desk = CreateDesktopW(wide(&name).as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+        assert!(!desk.is_null());
+        let saved = GetThreadDesktop(GetCurrentThreadId());
+        assert_ne!(SetThreadDesktop(desk), 0);
+        let (mut on, mut p) = (wide(&name), PROCESS_INFORMATION::default());
+        let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: on.as_mut_ptr(), ..Default::default() };
+        assert_ne!(CreateProcessW(wide(env!("CARGO_BIN_EXE_winrust-picker")).as_ptr(), null_mut(), null(), null(), 0, 0, null(), null(), &si, &mut p), 0);
+        while FindWindowW(w!("WinRustDialogs"), null()).is_null() { thread::sleep(Duration::from_millis(10)); }
+        thread::sleep(Duration::from_millis(200));
+        let desk = desk as isize;
+        let drive = |steps: fn()| thread::spawn(move || {
+            assert_ne!(SetThreadDesktop(desk as _), 0);
+            steps();
+        });
+        for (i, flags) in [0, OFN_OVERWRITEPROMPT, OFN_ENABLEHOOK, OFN_ENABLEHOOK | OFN_OVERWRITEPROMPT].into_iter().enumerate() {
+            let free = format!("frei{i}.txt");
+            let t = drive(|| press(ours(), IDOK));
+            assert_eq!(save_as(&root, &free, flags), Some((root.join(&free), 1)), "a free name, {i}");
+            t.join().unwrap();
+
+            let t = drive(|| {
+                let h = ours();
+                SendDlgItemMessageW(h, 1005, CB_SETCURSEL, 1, 0);
+                PostMessageW(h, WM_COMMAND, 1005 | (CBN_SELCHANGE as usize) << 16, 0);
+                press(h, IDOK);
+            });
+            assert_eq!(save_as(&root, &free, flags), Some((root.join(format!("frei{i}.png")), 2)), "the other type, {i}");
+            t.join().unwrap();
+
+            let old = root.join(format!("alt{i}.txt"));
+            fs::write(&old, "old").unwrap();
+            let t = drive(|| {
+                let h = ours();
+                press(h, IDOK);
+                answer(false);
+                press(h, IDCANCEL);
+            });
+            // without its ending: the program would add it and meet the old file
+            assert_eq!(save_as(&root, &format!("alt{i}"), flags), None, "{i}");
+            t.join().unwrap();
+            assert_eq!(fs::read_to_string(&old).unwrap(), "old", "{i}");
+
+            // one answer is enough, whether the program asks as well or not
+            let t = drive(|| {
+                press(ours(), IDOK);
+                answer(true);
+            });
+            assert_eq!(save_as(&root, &format!("alt{i}.txt"), flags), Some((old.clone(), 1)), "{i}");
+            t.join().unwrap();
+            assert_eq!(fs::read_to_string(&old).unwrap(), "new", "{i}");
+        }
+        PostMessageW(FindWindowW(w!("WinRustDialogs"), null()), WM_CLOSE, 0, 0);
+        assert_eq!(WaitForSingleObject(p.hProcess, 5000), WAIT_OBJECT_0, "ends when it is told to");
+        CloseHandle(p.hThread);
+        CloseHandle(p.hProcess);
+        SetThreadDesktop(saved);
+        CloseDesktop(desk as _);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

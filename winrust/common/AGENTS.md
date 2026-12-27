@@ -23,6 +23,7 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 | `glass/` | the Glass style. Programs paint opaque on `pal().bg`; `show` gives every pixel its opacity (`unmix`), the ice, the edge and the round corners. `frame::adopt` = title row and buttons, `child::{buffer, edit, paint, paint_parts}` = controls and WM_PAINT, `sheet` = the blurred window below (feature `glass`), `grip` = resizing beside the edge, `menu`, `dialog`, `draw`, `round`, `scroll`; `bare` = a sheet for programs that know no style (`plugins/glass-sheet`). `WindowFromDC` of a target can be null (a menu that fades in, a strip): `meant_for` names the window. `glass::opaque` marks photos |
 | `roll/` | scrolling: the picture on the screen glides, only the strip that comes into view is painted. `list(h)` for Windows' lists and trees, `rich(h)` for rich edits, `glide` / `shift` for windows that paint themselves; their paint must be cheap for a small clip (`RectVisible`) |
 | `foreign/` | the Glass look on other programs' windows from outside (run by rs-shell). Two switches, off by default (`foreign.txt`, `corners.txt`), and `foreign-exclude.txt`. Never dresses anything by itself at the start |
+| `dialogs.rs` | the switch for our file dialog in other programs (`dialogs.txt`, off by default) and the names its processes go by |
 | `shortcuts/` | centralized keyboard shortcut registry (`%APPDATA%\WinRust\shortcuts.txt`), `get`/`cached`/`reload`, conflict checks (`mod.rs`, `catalog.rs`, `store.rs`). Guide: `docs/agents/shortcuts.md` |
 | `install/`, `store/` | WinRust install/update/stale-copy helpers (`install/{mod,updates,stale}.rs`) and Store package index/install (`store/{mod,index,install}.rs`) |
 | `reg.rs`, `startup.rs`, `svc.rs`, `proc.rs` | registry, Run/StartupApproved helpers, services, processes without starting `reg.exe` / `sc.exe` / PowerShell |
@@ -32,7 +33,7 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 | `power_mode.rs` | Windows' power mode (efficiency / balanced / performance), the undocumented overlay calls |
 | `launch/`, `settings/`, `power.rs`, `desktop.rs`, `fg.rs`, `place.rs` | shell-less versions of what Explorer normally does (`launch/{mod,paths}.rs`, `settings/{mod,explorer}.rs`) |
 | `window_list.rs`, `bar_displays.rs` | which windows and displays the bar and Alt+Tab use (pure rules) |
-| `numbers.rs` | commas and percents as typed into the two calculators (wintools, rust-search) |
+| `numbers.rs` | numbers and percents as typed into the two calculators: `typed` / `written` in the format of Windows (wintools), `points` (rust-search) |
 | `files.rs`, `wallpaper.rs` | file-manager commands subset, age-aware Temp cleaning (`clean_dir`), the desktop wallpaper bitmap |
 | `msg.rs` | `msg::next`: GetMessageW for every message loop. Never write `GetMessageW(..) > 0`: a UAC prompt can fail one call and end the program (#1533) |
 | `frames.rs` | `frames::next(h, id)`: one `WM_TIMER` after the next screen frame. Use it for animation instead of a 15 / 16 ms `SetTimer` |

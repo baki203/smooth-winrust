@@ -75,10 +75,11 @@ fn type_label(ext: &str, progid: Option<&str>) -> Option<String> {
     if let Some(p) = progid {
         for key in [format!("HKCR\\{p}"), format!("{ext_key}\\{p}")] {
             if !reg::exists(&key, None) { continue; }
-            let mut s = reg::get_text(&key, "").unwrap_or_default();
-            if s.trim().is_empty() { s = reg::get_text(&key, "FriendlyTypeName").unwrap_or_default(); }
-            let r = clean(&resolve_string(&s));
-            if !r.is_empty() { return Some(r); }
+            // the friendly name is in the user's language; the plain one of Windows' own types is English everywhere
+            for value in ["FriendlyTypeName", ""] {
+                let r = clean(&resolve_string(&reg::get_text(&key, value).unwrap_or_default()));
+                if !r.is_empty() { return Some(r); }
+            }
         }
     }
     // an extension key may hold a friendly name itself when it has no ProgID key

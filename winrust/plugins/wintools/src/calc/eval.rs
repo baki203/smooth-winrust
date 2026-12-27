@@ -12,7 +12,7 @@ pub fn eval(s: &str) -> Option<f64> { calc(s).map(|n| n.v) }
 pub fn calc(s: &str) -> Option<Num> { calc_with(s, winrust_common::numbers::decimal_comma()) }
 
 pub(super) fn calc_with(s: &str, decimal_comma: bool) -> Option<Num> {
-    let s = winrust_common::numbers::points(s, decimal_comma).replace('×', "*").replace('÷', "/").replace('−', "-");
+    let s = winrust_common::numbers::typed(s, decimal_comma).replace('×', "*").replace('÷', "/").replace('−', "-");
     let s: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
     if s.len() > 1000 {
         return None; // also bounds the recursion below

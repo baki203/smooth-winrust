@@ -1,6 +1,8 @@
 //! Corners as round as the glass's on the windows of other programs. The window manager knows 8 pixels only, so the window
 //! gets a region with larger ones from outside, and a smooth light line right above it covers the steps of that region. The
-//! window manager's own line and backdrop go for as long: they would keep the old shape. Only with the switch on (`corners.txt` = 1), off by default.
+//! window manager's own line and backdrop go for as long: they would keep the old shape. The strip beside the edge to take
+//! the size by is cut off too, so one of ours lies there. A window whose title bar Windows draws keeps its 8 pixels: the
+//! row of buttons would be cut. It only gets the strip.
 //!
 //! The region goes while the window is moved, sized, maximized, snapped or fills a screen, and it always comes off again:
 //! what was cut is in a file, and what an ended WinRust left behind is put right at the next start. A window with a region
@@ -9,14 +11,14 @@ use super::{dir, edge, framed, wanted};
 use crate::glass;
 use std::{cell::RefCell, ptr::null_mut};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::{Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute}, Gdi::*};
+use windows_sys::Win32::Graphics::{Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute}, Gdi::*};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const RADIUS: i32 = 24;
+const RADIUS: i32 = crate::style::ROUND.window;
 const LEFT: &str = "corners-cut.txt"; // what is cut now: window and process, one a line
 
-struct Cut { h: isize, pid: u32, hook: HWINEVENTHOOK, at: RECT }
+struct Cut { h: isize, pid: u32, hook: HWINEVENTHOOK, at: RECT, plain: bool }
 
 thread_local!(static CUTS: RefCell<Vec<Cut>> = const { RefCell::new(Vec::new()) });
 
@@ -30,13 +32,34 @@ fn has_region(h: HWND) -> bool {
     unsafe { GetWindowRgnBox(h, &mut RECT::default()) != RGN_ERROR }
 }
 
-/// The visible part of `h` in screen pixels: Windows adds clear borders around it.
+/// The visible part of `h` in screen pixels: what the program draws itself. Around it Windows adds clear borders.
 fn seen(h: HWND) -> RECT {
     let mut r = RECT::default();
     unsafe {
-        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut r).cast(), size_of::<RECT>() as u32) != 0 { GetWindowRect(h, &mut r); }
+        GetClientRect(h, &mut r);
+        MapWindowPoints(h, null_mut(), (&raw mut r).cast(), 2);
     }
     r
+}
+
+/// What one sees of `h` with the frame of Windows.
+fn frame(h: HWND) -> RECT {
+    let mut s = RECT::default();
+    unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut s).cast(), size_of::<RECT>() as u32) };
+    s
+}
+
+/// The program draws up to every edge itself. To be asked with Windows' frame on.
+pub(super) fn own_title(h: HWND) -> bool {
+    let (c, s) = (seen(h), frame(h));
+    [c.left - s.left, c.top - s.top, s.right - c.right, s.bottom - c.bottom].iter().all(|d| d.abs() <= 2)
+}
+
+/// On another virtual desktop, or hidden by its program that way.
+fn cloaked(h: HWND) -> bool {
+    let mut on = 0u32;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, (&raw mut on).cast(), 4) };
+    on != 0
 }
 
 /// How far a row at `y` below the top is cut in at each side for corners of `radius`: every pixel whose middle lies at least
@@ -85,7 +108,7 @@ pub(super) fn clean() {
 /// `h` came to the front, changed its place or its size: it is cut for that, or not any more.
 pub(super) fn fit(h: HWND) {
     let known = CUTS.with_borrow(|c| c.iter().find(|c| c.h == h as isize).map(|c| c.at));
-    if !glass::floats(h) || !framed(h) || unsafe { IsIconic(h) } != 0 {
+    if !glass::floats(h) || !framed(h) || unsafe { IsIconic(h) } != 0 || cloaked(h) {
         if known.is_some_and(|k| k.right > k.left) { open(h); }
         return;
     }
@@ -93,9 +116,15 @@ pub(super) fn fit(h: HWND) {
         if has_region(h) || !wanted(h) { return; }
         let pid = pid_of(h);
         let hook = unsafe { SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, null_mut(), Some(moved), pid, 0, WINEVENT_OUTOFCONTEXT) };
-        CUTS.with_borrow_mut(|c| c.push(Cut { h: h as isize, pid, hook, at: RECT::default() }));
+        CUTS.with_borrow_mut(|c| c.push(Cut { h: h as isize, pid, hook, at: RECT::default(), plain: !own_title(h) }));
         note();
     }
+    if plain(h) {
+        let r = frame(h);
+        CUTS.with_borrow_mut(|c| if let Some(c) = c.iter_mut().find(|c| c.h == h as isize) { c.at = r; });
+        return glass::grip_around(h, r, glass::px(h, 8));
+    }
+    super::own_line(h, true);
     let r = seen(h);
     let same = |a: &RECT| (a.left, a.top, a.right, a.bottom) == (r.left, r.top, r.right, r.bottom);
     let size = |a: &RECT| (a.right - a.left, a.bottom - a.top);
@@ -107,16 +136,20 @@ pub(super) fn fit(h: HWND) {
             if SetWindowRgn(h, rgn, 1) == 0 { return forget(h); }
         }
     }
-    super::own_line(h, true);
     if !glass::line_around(h, r, glass::px(h, RADIUS), edge()) { return open(h); }
     if !known.is_some_and(|k| same(&k)) { CUTS.with_borrow_mut(|c| if let Some(c) = c.iter_mut().find(|c| c.h == h as isize) { c.at = r; }); }
 }
 
+/// It keeps the corners of Windows.
+fn plain(h: HWND) -> bool { CUTS.with_borrow(|c| c.iter().any(|c| c.h == h as isize && c.plain)) }
+
 /// The whole window again, for as long as it is moved or fills the screen.
 fn open(h: HWND) {
     glass::line_gone(h);
-    super::own_line(h, false);
-    unsafe { SetWindowRgn(h, null_mut(), 1) };
+    if !plain(h) {
+        super::own_line(h, false);
+        unsafe { SetWindowRgn(h, null_mut(), 1) };
+    }
     CUTS.with_borrow_mut(|c| if let Some(c) = c.iter_mut().find(|c| c.h == h as isize) { c.at = RECT::default(); });
 }
 

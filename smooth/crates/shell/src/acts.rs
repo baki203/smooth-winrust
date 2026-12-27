@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, notify, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -200,18 +200,29 @@ impl App {
             }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                self.clicked(note.as_ref());
                 self.dismiss(id);
-                match note {
-                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                    _ => {}
-                }
+                self.follow(note, at);
+            }
+            Act::CardOpen(key) => {
+                let last = self.st.cards.get(key).map(|c| c.last().clone());
+                self.clicked(last.as_ref());
+                let note = self.drop_card(key);
+                self.follow(note, at);
+            }
+            Act::CardClose(key) => drop(self.drop_card(key)),
+            Act::Notes => {
+                self.st.cards = Default::default();
+                self.st.tab = Tab::Notes;
+                self.open(What::Home, Some(at.monitor), None);
+                self.dirty |= topic::NOTES;
             }
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::NotesClear => {
                 self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
                 self.st.toast = None;
+                self.st.cards = Default::default();
                 self.dirty |= topic::NOTES;
             }
             Act::CopyCode => {
@@ -304,14 +315,14 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
-                power::set_mode(m);
-                self.st.mode = power::mode();
+                // Windows takes its time to say what has come of it.
+                self.st.mode = Some(m);
+                jobs::power(&self.to.power, jobs::Power::Mode(m));
                 self.dirty |= topic::POWER;
             }
             Act::Plan(id) => {
-                power::set_plan(id);
-                self.st.plans = power::plans();
-                self.st.mode = power::mode();
+                self.st.plans.iter_mut().for_each(|p| p.active = p.id == id);
+                jobs::power(&self.to.power, jobs::Power::Plan(id));
                 self.dirty |= topic::POWER;
             }
 
@@ -325,9 +336,11 @@ impl App {
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
 
-            Act::Wallpaper(p) => util::thread("set wallpaper", move || {
-                wallpaper::set(&p);
-            }),
+            Act::Wallpaper(p) => {
+                util::thread("set wallpaper", move || {
+                    wallpaper::set(&p);
+                });
+            }
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
@@ -383,18 +396,20 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
-            Act::RestartExplorer => util::thread("explorer", || {
-                let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
-                pids.dedup();
-                for p in pids {
-                    wins::end(p);
-                }
-                // Windows usually starts it again by itself.
-                std::thread::sleep(Duration::from_secs(3));
-                if taskbar::explorer_bars().is_empty() {
-                    util::run("explorer.exe", "", false);
-                }
-            }),
+            Act::RestartExplorer => {
+                util::thread("explorer", || {
+                    let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
+                    pids.dedup();
+                    for p in pids {
+                        wins::end(p);
+                    }
+                    // Windows usually starts it again by itself.
+                    std::thread::sleep(Duration::from_secs(3));
+                    if taskbar::explorer_bars().is_empty() {
+                        util::run("explorer.exe", "", false);
+                    }
+                });
+            }
         }
     }
 
@@ -455,10 +470,31 @@ impl App {
             self.close(true);
         }
     }
+    /// The program opens the message itself; `follow` only brings it to the front.
+    fn clicked(&self, note: Option<&notify::Note>) {
+        if let Some(n) = note.filter(|n| n.id != 0 && n.link.is_none() && !self.run.hands_off) {
+            self.to.notes.send(notify::Cmd::Clicked(n.id));
+        }
+    }
+    /// Where a notification leads: to its address, or to whoever sent it.
+    fn follow(&mut self, note: Option<notify::Note>, at: At) {
+        match note {
+            Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
+            Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+            _ => {}
+        }
+    }
+    /// All that is on a card is dealt with. Returns the last of it.
+    fn drop_card(&mut self, key: u16) -> Option<notify::Note> {
+        let mut notes = self.st.cards.remove(key);
+        notes.iter().for_each(|n| self.dismiss(n.id));
+        notes.pop()
+    }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes.send(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
+            self.st.cards.forget(id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;

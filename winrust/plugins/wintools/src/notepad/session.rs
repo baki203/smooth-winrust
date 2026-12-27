@@ -1,9 +1,12 @@
 use super::codec::{MAX, decode};
-use super::session_store::{Payload, SaveTab, base_file, clear_session_in, enabled_in, load_session_in, save_session_in, set_enabled_in, tab_file};
+use super::session_store::{clear_session_in, enabled_in, load_session_in, set_enabled_in};
 use super::state::*;
 use super::tabs::{add_tab, switch};
+use super::writer::{busy, finish, snapshot, start};
+use super::fill;
 use crate::gui::*;
 use std::fs;
+use std::cell::Cell;
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
@@ -16,7 +19,7 @@ impl Drop for SessionLock {
     }
 }
 
-struct SessionIoLock(HANDLE);
+pub(super) struct SessionIoLock(HANDLE);
 
 impl Drop for SessionIoLock {
     fn drop(&mut self) {
@@ -33,7 +36,7 @@ fn dir_hash(dir: &std::path::Path) -> u64 {
         .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-fn lock_session_io(dir: &std::path::Path) -> Option<SessionIoLock> {
+pub(super) fn lock_session_io(dir: &std::path::Path) -> Option<SessionIoLock> {
     let name = format!("Local\\WinRustNotepadSessionIo-{:016x}", dir_hash(dir));
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, w(&name).as_ptr()) };
     if h.is_null() {
@@ -62,7 +65,7 @@ pub(super) fn claim_session_owner() -> Option<SessionLock> {
     Some(SessionLock(h))
 }
 
-fn session_dir() -> Option<PathBuf> {
+pub(super) fn session_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("WinRust").join("notepad-session"))
 }
 
@@ -71,65 +74,46 @@ pub(super) fn enabled() -> bool {
 }
 
 pub(super) fn clear_session() {
+    finish();
     let Some(dir) = session_dir() else { return };
     let Some(_io) = lock_session_io(&dir) else { return };
     clear_session_in(&dir);
 }
 
+/// Writes the session now and waits for it: before the window goes. true = it is on the disk.
 pub(super) fn persist_session() -> bool {
+    stop_timer();
+    finish();
     if RESTORING.get() || !OWNS_SESSION.get() {
         return false;
     }
-    let Some(dir) = session_dir() else { return false };
-    let Some(_io) = lock_session_io(&dir) else { return false };
-    if !enabled_in(&dir) {
-        return false;
-    }
-    let docs = DOCS.with_borrow(Clone::clone);
-    if docs.is_empty() {
-        clear_session_in(&dir);
-        return true;
-    }
-    let mut next_ids = Vec::with_capacity(docs.len());
-    let tabs: Vec<SaveTab> = docs.iter().map(|d| {
-        let e = d.edit as HWND;
-        let is_mod = modified(e);
-        let (text, text_id) = if !(is_mod || d.path.is_none()) {
-            (Payload::Absent, 0)
-        } else if d.text_id != 0 && tab_file(&dir, d.text_id).is_file() {
-            (Payload::Reuse(d.text_id), d.text_id)
-        } else {
-            let id = alloc_payload_id();
-            (Payload::Write(id, match &d.wait { Some(Wait::Text(s)) => s.to_string(), _ => text(e) }.replace("\r\n", "\n").replace('\r', "\n")), id)
-        };
-        let (disk, base_id) = match (is_mod && d.path.is_some(), d.disk.as_deref()) {
-            (true, Some(_)) if d.base_id != 0 && base_file(&dir, d.base_id).is_file() => (Payload::Reuse(d.base_id), d.base_id),
-            (true, Some(bytes)) => {
-                let id = alloc_payload_id();
-                (Payload::Write(id, bytes.to_vec()), id)
-            }
-            _ => (Payload::Absent, 0),
-        };
-        next_ids.push((d.edit, text_id, base_id));
-        SaveTab { path: d.path.clone(), enc: d.enc, lf: d.lf, modified: is_mod, text, disk }
-    }).collect();
-    if save_session_in(&dir, CUR.get().min(tabs.len() - 1), &tabs).is_err() {
-        return false;
-    }
-    DOCS.with_borrow_mut(|all| {
-        for (edit_h, text_id, base_id) in next_ids {
-            if let Some(d) = all.iter_mut().find(|d| d.edit == edit_h) {
-                (d.text_id, d.base_id) = (text_id, base_id);
-            }
-        }
-    });
-    true
+    snapshot().is_some_and(|s| s.write())
 }
 
-pub(super) fn schedule_save() {
-    if RESTORING.get() || !OWNS_SESSION.get() || !enabled() {
+/// Writes it beside the typing. While the last one is still being written, or after it failed, the timer tries again.
+pub(super) fn persist_soon() {
+    stop_timer();
+    if RESTORING.get() || !OWNS_SESSION.get() {
         return;
     }
+    if busy() { return schedule_save(); }
+    if let Some(s) = snapshot() { start(s); }
+}
+
+thread_local!(static WAITING: Cell<bool> = const { Cell::new(false) }); // the timer runs
+
+pub(super) fn stop_timer() {
+    WAITING.set(false);
+    unsafe { KillTimer(main_h(), SAVE_TIMER) };
+}
+
+/// The session is written at most this much later: a timer that already runs is left alone, or typing without a pause
+/// would put it off for ever.
+pub(super) fn schedule_save() {
+    if RESTORING.get() || !OWNS_SESSION.get() || WAITING.get() || !enabled() {
+        return;
+    }
+    WAITING.set(true);
     unsafe { SetTimer(main_h(), SAVE_TIMER, 1500, None) };
 }
 
@@ -147,7 +131,7 @@ pub(super) fn toggle_restore_session() {
         if next {
             let _ = persist_session();
         } else {
-            unsafe { KillTimer(main_h(), SAVE_TIMER) };
+            stop_timer();
         }
         return;
     }
@@ -172,8 +156,44 @@ pub(super) fn on_session_sync(on: bool) {
     if on && enabled() {
         let _ = persist_session();
     } else if !on && !enabled() {
-        unsafe { KillTimer(main_h(), SAVE_TIMER) };
+        stop_timer();
     }
+}
+
+/// The text of a file, how it was stored and its bytes.
+pub(super) fn read(p: &std::path::Path) -> Option<(String, super::codec::Enc, bool, Vec<u8>)> {
+    if fs::metadata(p).ok()?.len() > MAX { return None; }
+    let bytes = fs::read(p).ok()?;
+    let (s, enc) = decode(&bytes)?;
+    let lf = s.contains('\n') && !s.contains("\r\n");
+    Some((s, enc, lf, bytes))
+}
+
+/// Puts the text of a restored tab into its edit, the first time the tab is shown. A missing file is looked for each time.
+pub(super) fn show(i: usize) {
+    let Some(d) = DOCS.with_borrow(|all| all.get(i).cloned()) else { return };
+    let e = d.edit as HWND;
+    let mut found = None;
+    let s = match &d.wait {
+        None => return,
+        Some(Wait::Text(s)) => s.to_string(),
+        Some(Wait::Disk) => d.disk.as_deref().and_then(decode).map(|(s, _)| s).unwrap_or_default(),
+        Some(Wait::Gone) if modified(e) => return,
+        Some(Wait::Gone) => match d.path.as_deref().and_then(read) {
+            Some((s, enc, lf, bytes)) => { found = Some((enc, lf, bytes)); s }
+            None => return,
+        },
+    };
+    let dirty = modified(e);
+    let before = RESTORING.replace(true); // filling is not editing
+    fill::whole(e, &s);
+    RESTORING.set(before);
+    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
+    send(e, EM_SETMODIFY, dirty as usize, 0);
+    DOCS.with_borrow_mut(|all| if let Some(x) = all.iter_mut().find(|x| x.edit == d.edit) {
+        (x.wait, x.text_id) = (None, d.text_id);
+        if let Some((enc, lf, bytes)) = found { (x.enc, x.lf, x.disk) = (enc, lf, Some(bytes.into())); }
+    });
 }
 
 fn push_restored_tab(text: Option<String>, is_mod: bool, path: Option<PathBuf>, enc: super::codec::Enc, lf: bool, disk: Option<Vec<u8>>, text_id: u64, base_id: u64) {
@@ -182,7 +202,7 @@ fn push_restored_tab(text: Option<String>, is_mod: bool, path: Option<PathBuf>, 
         let Some(d) = all.last_mut() else { return };
         send(d.edit as HWND, EM_SETMODIFY, is_mod as usize, 0);
         d.first = first_line(text.as_deref().unwrap_or_default());
-        d.wait = Some(text.map_or(Wait::Disk, |s| Wait::Text(s.into())));
+        d.wait = Some(match text { Some(s) => Wait::Text(s.into()), None if disk.is_some() => Wait::Disk, None => Wait::Gone });
         (d.path, d.enc, d.lf, d.disk, d.text_id, d.base_id) = (path, enc, lf, disk.map(Into::into), text_id, base_id);
     });
 }
@@ -219,12 +239,11 @@ pub(super) fn restore_session() -> bool {
                 if idx == saved.active { restored_active = DOCS.with_borrow(Vec::len) - 1; }
                 continue;
             };
-            let Ok(meta) = fs::metadata(&p) else { continue };
-            if meta.len() > MAX { continue; }
-            let Ok(bytes) = fs::read(&p) else { continue };
-            let Some((s, enc)) = decode(&bytes) else { continue };
-            let lf = s.contains('\n') && !s.contains("\r\n");
-            push_restored_tab(None, false, Some(p), enc, lf, Some(bytes), 0, 0);
+            // a file that is gone, on a drive that is not there: its tab stays in its place and says so
+            match read(&p) {
+                Some((_, enc, lf, bytes)) => push_restored_tab(None, false, Some(p), enc, lf, Some(bytes), 0, 0),
+                None => push_restored_tab(None, false, Some(p), t.enc, t.lf, None, 0, 0),
+            }
         } else {
             push_restored_tab(Some(t.text.unwrap_or_default()), true, t.path, t.enc, t.lf, t.disk, t.text_id, t.base_id);
         }

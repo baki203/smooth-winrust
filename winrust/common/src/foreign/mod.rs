@@ -95,13 +95,16 @@ fn framed(h: HWND) -> bool {
     }
 }
 
-fn wanted(h: HWND) -> bool {
-    if !framed(h) { return false; }
-    let Some(path) = program(h) else { return false };
+fn wanted(h: HWND) -> bool { framed(h) && !left_alone(h) }
+
+/// Whether the program of `h` is to be left alone: a game, one guarded like one, one in `foreign-exclude.txt`, or one that
+/// cannot be asked. Our own process counts as one too.
+pub fn left_alone(h: HWND) -> bool {
+    let Some(path) = program(h) else { return true };
     let p = Path::new(&path);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let list = dir().and_then(|d| std::fs::read_to_string(d.join(EXCLUDE)).ok()).unwrap_or_default();
-    !excluded(&list, &name) && !game(&path, |f| p.parent().is_some_and(|d| d.join(f).exists()))
+    excluded(&list, &name) || game(&path, |f| p.parent().is_some_and(|d| d.join(f).exists()))
 }
 
 unsafe fn set(h: HWND, attr: i32, v: u32) -> bool {
@@ -128,7 +131,8 @@ fn dress(h: HWND) {
                 d.push((h as isize, had));
             });
         }
-        let see = crate::glass::see_through();
+        // behind a program that draws up to every edge nobody sees the acrylic, and it costs time at every step of a drag
+        let see = crate::glass::see_through() && !corners::own_title(h);
         let cut = CUT_HAD.with_borrow(|c| c.iter().any(|c| c.0 == h as isize)); // `own_line` has the say about two of them
         for (a, v) in [
             (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
@@ -141,8 +145,10 @@ fn dress(h: HWND) {
     }
 }
 
-/// While the corners are cut the window manager draws no line and no backdrop: both keep to the whole rectangle.
+/// While the corners are cut nothing of the window manager's frame may be seen but its shadow, all of it keeps to the whole
+/// rectangle: no line, no backdrop, and no row of the title bar's colour above the round corners.
 fn own_line(h: HWND, cut: bool) {
+    let top = |y: i32| unsafe { DwmExtendFrameIntoClientArea(h, &windows_sys::Win32::UI::Controls::MARGINS { cyTopHeight: y, ..Default::default() }) };
     unsafe {
         if cut {
             CUT_HAD.with_borrow_mut(|c| if !c.iter().any(|c| c.0 == h as isize) {
@@ -153,18 +159,30 @@ fn own_line(h: HWND, cut: bool) {
                     v
                 });
                 c.push((h as isize, before));
+                top(1);
             });
             set(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32);
             set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-            // no backdrop behind the title now, and one row of its colour shows above the round corners
-            if NOW.get().0 { set(h, DWMWA_CAPTION_COLOR, pal().bg); }
             return;
         }
         let Some((_, before)) = CUT_HAD.with_borrow_mut(|c| c.iter().position(|c| c.0 == h as isize).map(|i| c.swap_remove(i))) else { return };
+        if !chromium(h) { top(0); } // some of its programs want that row themselves
         set(h, DWMWA_SYSTEMBACKDROP_TYPE, before);
         set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
         if NOW.get().0 { dress(h); }
     }
+}
+
+fn chromium(h: HWND) -> bool {
+    let mut name = [0u16; 32];
+    let n = unsafe { GetClassNameW(h, name.as_mut_ptr(), 32) } as usize;
+    String::from_utf16_lossy(&name[..n]).starts_with("Chrome_WidgetWin")
+}
+
+/// Programs like Discord give their line another colour when they come to the front or go from it.
+fn lines_away() {
+    let all = CUT_HAD.with_borrow(|c| c.iter().map(|c| c.0).collect::<Vec<_>>());
+    for h in all { unsafe { set(h as HWND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE) }; }
 }
 
 /// Every window gets back what it had before.
@@ -192,6 +210,7 @@ fn came(h: HWND) {
 }
 
 thread_local! {
+    static OWN: Cell<isize> = const { Cell::new(0) }; // the window that hears of the style
     static NOW: Cell<(bool, bool)> = const { Cell::new((false, false)) }; // the frames, the corners
     static HOOKS: RefCell<Vec<HWINEVENTHOOK>> = const { RefCell::new(Vec::new()) };
 }
@@ -211,7 +230,7 @@ fn listen(on: bool) {
         if on == !h.is_empty() { return; }
         for h in h.drain(..) { UnhookWinEvent(h); }
         if !on { return; }
-        for (a, b) in [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND), (EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED)] {
+        for (a, b) in [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND), (EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)] {
             h.push(SetWinEventHook(a, b, null_mut(), Some(event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
         }
     });
@@ -223,7 +242,10 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, e: u32, h: HWND, object: i32, 
         EVENT_SYSTEM_MOVESIZESTART | EVENT_SYSTEM_MOVESIZEEND => corners::held(h, e == EVENT_SYSTEM_MOVESIZESTART),
         _ => {
             came(h);
-            if e == EVENT_SYSTEM_FOREGROUND && NOW.get().1 { crate::glass::line_front(h); }
+            if e == EVENT_SYSTEM_FOREGROUND && NOW.get().1 {
+                lines_away();
+                unsafe { SetTimer(OWN.get() as HWND, 1, 250, None) }; // they may be later than this
+            }
         }
     }
 }
@@ -232,6 +254,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     if m == style::msg() || m == WM_SETTINGCHANGE {
         if m == style::msg() { style::reload(); }
         all();
+        return 0;
+    }
+    if m == WM_TIMER {
+        unsafe { KillTimer(h, wp) };
+        lines_away();
         return 0;
     }
     if m == WM_ENDSESSION && wp != 0 {
@@ -247,7 +274,9 @@ pub fn start() {
         let (inst, class) = (GetModuleHandleW(std::ptr::null()), wide("WinRustForeign"));
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
         // never shown; not a message-only window, those get no broadcasts
-        if CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, std::ptr::null()).is_null() { return; }
+        let own = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, std::ptr::null());
+        if own.is_null() { return; }
+        OWN.set(own as isize);
         corners::clean();
         all();
         let mut m: MSG = std::mem::zeroed();

@@ -27,6 +27,7 @@ struct Sheet {
     over: isize, // the window it belongs to
     h: HWND,
     _target: DesktopWindowTarget,
+    root: ContainerVisual,
     body: SpriteVisual,
     tint: SpriteVisual,
     shadow: SpriteVisual,
@@ -74,6 +75,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_CLOSE => 0, // it goes with its window
+        WM_TIMER => { back(wp); 0 }
         _ => unsafe { DefWindowProcW(h, m, wp, lp) },
     }
 }
@@ -124,7 +126,7 @@ impl Sheet {
             root.Children()?.InsertAtTop(&shadow)?;
             root.Children()?.InsertAtTop(&body)?;
             target.SetRoot(&root)?;
-            Ok(Sheet { over: over as isize, h, _target: target, body, tint, shadow, shape, look: Cell::new((0, 0, 0)), at: Cell::new(([0; 4], 0, false)) })
+            Ok(Sheet { over: over as isize, h, _target: target, root, body, tint, shadow, shape, look: Cell::new((0, 0, 0)), at: Cell::new(([0; 4], 0, false)) })
         })();
         if made.is_err() { unsafe { DestroyWindow(h) }; }
         made
@@ -147,19 +149,23 @@ impl Sheet {
         let now = ([r.left, r.top, r.right, r.bottom], radius, lifted);
         if self.at.replace(now) == now { return Ok(()); }
         let reach = if lifted { (REACH as f32 * scale) as i32 } else { 0 };
-        let (size, edge) = (Vector2 { X: (r.right - r.left) as f32, Y: (r.bottom - r.top) as f32 }, reach as f32);
-        let at = Vector3 { X: edge, Y: edge, Z: 0.0 };
+        self.arrange((reach, reach), (r.right - r.left, r.bottom - r.top), radius, lifted)?;
+        unsafe { SetWindowPos(self.h, null_mut(), r.left - reach, r.top - reach, r.right - r.left + reach * 2, r.bottom - r.top + reach * 2, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
+        Ok(())
+    }
+
+    /// The glass at `x`, `y` in its window. All of it goes to the compositor at once.
+    fn arrange(&self, (x, y): (i32, i32), (w, ht): (i32, i32), radius: i32, lifted: bool) -> Result<()> {
+        let (size, at) = (Vector2 { X: w as f32, Y: ht as f32 }, Vector3 { X: x as f32, Y: y as f32, Z: 0.0 });
         self.body.SetOffset(at)?;
         self.body.SetSize(size)?;
         self.tint.SetSize(size)?;
         self.shape.SetSize(size)?;
         self.shape.SetCornerRadius(Vector2 { X: radius as f32, Y: radius as f32 })?;
         let inset = radius as f32 * 0.5; // its square corners stay inside the round ones
-        self.shadow.SetOffset(Vector3 { X: edge + inset, Y: edge + inset, Z: 0.0 })?;
+        self.shadow.SetOffset(Vector3 { X: at.X + inset, Y: at.Y + inset, Z: 0.0 })?;
         self.shadow.SetSize(Vector2 { X: (size.X - inset * 2.0).max(0.0), Y: (size.Y - inset * 2.0).max(0.0) })?;
-        self.shadow.SetIsVisible(lifted)?;
-        unsafe { SetWindowPos(self.h, null_mut(), r.left - reach, r.top - reach, r.right - r.left + reach * 2, r.bottom - r.top + reach * 2, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
-        Ok(())
+        self.shadow.SetIsVisible(lifted)
     }
 }
 
@@ -184,7 +190,70 @@ pub(super) fn lift(h: HWND) {
     // dropped outside the borrow: destroying a window sends messages
     let gone = SHEETS.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.iter().position(|s| s.over == h as isize).map(|i| s.swap_remove(i))));
     drop(gone);
+    if WIDE.with_borrow(|w| w.as_ref().is_some_and(|w| w.0.over == h as isize)) { fold(); }
     super::grip::lift(h);
+}
+
+// While an edge is dragged a second sheet, as large as all screens, shows the glass. The first one's window is moved by
+// Windows, the glass in it a frame later by the compositor: the edge that stands still jumped by each step. In a window that
+// stays where it is only the glass moves.
+thread_local!(static WIDE: RefCell<ManuallyDrop<Option<(Sheet, Wide)>>> = const { RefCell::new(ManuallyDrop::new(None)) });
+#[derive(Clone, Copy, PartialEq)]
+enum Wide { Made, Shown, Leaving }
+
+fn fold() { drop(ManuallyDrop::into_inner(WIDE.take())); } // outside the borrow: destroying a window sends messages
+
+fn wide_at() -> [i32; 4] {
+    unsafe { [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| GetSystemMetrics(m)) }
+}
+
+/// The window `h` is held by its edge or its title: the wide sheet is made, nothing of it is seen yet.
+pub(super) fn hold(h: HWND) {
+    back(1);
+    back(2);
+    let made = SHEETS.with(|s| {
+        let s = s.try_borrow().ok()?;
+        let look = s.iter().find(|s| s.over == h as isize)?.look.get();
+        let new = Sheet::new(h).ok()?;
+        new.root.SetIsVisible(false).ok()?;
+        new.paint(Tone(look.0, f32::from_bits(look.1)), f32::from_bits(look.2)).ok()?;
+        Some(new)
+    });
+    let Some(made) = made else { return };
+    let [x, y, w, ht] = wide_at();
+    unsafe { SetWindowPos(made.h, h, x, y, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) };
+    WIDE.set(ManuallyDrop::new(Some((made, Wide::Made))));
+    follow(h);
+}
+
+/// Its size begins to change: the glass goes over to the wide sheet, in one step of the compositor.
+pub(super) fn spread(h: HWND) { turn(h, true); }
+
+/// The edge was let go: the glass goes back as soon as the first sheet is in its place, and the wide one after that.
+pub(super) fn release(h: HWND) {
+    WIDE.with_borrow_mut(|w| if let Some(w) = w.as_mut() {
+        w.1 = Wide::Leaving;
+        unsafe { SetTimer(w.0.h, 1, 60, None) };
+    });
+    follow(h);
+}
+
+fn back(step: usize) {
+    let over = WIDE.with_borrow_mut(|w| w.as_mut().map(|w| unsafe {
+        KillTimer(w.0.h, step);
+        if step == 1 { SetTimer(w.0.h, 2, 60, None); }
+        w.0.over as HWND
+    }));
+    match (over, step) { (Some(h), 1) => turn(h, false), (Some(_), _) => fold(), _ => {} }
+}
+
+fn turn(h: HWND, wide: bool) {
+    SHEETS.with(|s| WIDE.with_borrow_mut(|w| {
+        let (Ok(s), Some(w)) = (s.try_borrow(), w.as_mut().filter(|w| w.0.over == h as isize)) else { return };
+        let Some(s) = s.iter().find(|s| s.over == h as isize) else { return };
+        if wide { w.1 = Wide::Shown; }
+        let _ = s.root.SetIsVisible(!wide).and_then(|()| w.0.root.SetIsVisible(wide));
+    }));
 }
 
 pub(super) fn has(h: HWND) -> bool {
@@ -213,6 +282,11 @@ pub(super) fn follow(h: HWND) {
             GetClientRect(h, &mut r);
             windows_sys::Win32::Graphics::Gdi::MapWindowPoints(h, null_mut(), (&raw mut r).cast(), 2);
             let radius = super::corner(h);
+            let shown = WIDE.with_borrow(|w| w.as_ref().filter(|w| w.0.over == h as isize).is_some_and(|w| {
+                let [x, y, ..] = wide_at();
+                w.0.arrange((r.left - x, r.top - y), (r.right - r.left, r.bottom - r.top), radius, super::floats(h)).is_ok() && w.1 == Wide::Shown
+            }));
+            if shown { return super::grip::follow(h, &r, radius); } // the first one goes to its place when the edge is let go
             let _ = s.place(r, radius, super::floats(h), super::px(h, 100) as f32 / 100.0);
             SetWindowPos(s.h, h, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
             super::grip::follow(h, &r, radius);

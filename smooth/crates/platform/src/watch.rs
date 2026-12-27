@@ -1,6 +1,7 @@
 //! One thread for everything that only waits: for a folder, for a key of the registry, for windows, for a while to go by.
 //! Each of these had a thread of its own, and every thread keeps some 60 KB for as long as it lives.
 //! What is called here must be quick.
+use crate::util::guarded;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -103,7 +104,9 @@ impl Watch {
     fn run(&mut self, someone: HANDLE) {
         loop {
             let new = std::mem::take(&mut *line().new.lock().unwrap());
-            new.into_iter().for_each(|f| f(self));
+            for f in new {
+                guarded(|| f(self));
+            }
             let handles: Vec<HANDLE> = std::iter::once(someone).chain(self.sources.iter().map(|s| s.0.handle())).collect();
             let next = self.ticks.iter().map(|t| t.1).min();
             let ms = next.map_or(INFINITE, |t| t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
@@ -112,7 +115,7 @@ impl Watch {
                 let (s, call) = &mut self.sources[r - 1];
                 // Armed before looking, or a change in between would be missed.
                 let alive = s.arm();
-                call();
+                guarded(call);
                 if !alive {
                     drop(self.sources.remove(r - 1));
                 }
@@ -129,7 +132,7 @@ impl Watch {
             let now = Instant::now();
             for (time, at, call) in self.ticks.iter_mut().filter(|t| t.1 <= now) {
                 *at = now + *time;
-                call();
+                guarded(call);
             }
         }
     }
@@ -161,6 +164,23 @@ pub fn join(f: impl FnOnce(&mut Watch) + Send + 'static) {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+    #[test]
+    fn a_call_that_panics_takes_nobody_along() {
+        let (tx, rx) = channel();
+        let t = tx.clone();
+        let mut calls = 0;
+        join(move |w| {
+            w.every(Duration::from_millis(20), move || {
+                calls += 1;
+                let _ = t.send(calls);
+                assert_ne!(calls, 2, "on purpose");
+            });
+        });
+        join(|_| panic!("on purpose"));
+        join(move |_| tx.send(0).unwrap());
+        let got: Vec<i32> = (0..6).map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+        assert!(got.contains(&0) && got.contains(&5), "{got:?}");
+    }
     #[test]
     fn one_thread_hears_of_everything() {
         let dir = std::env::temp_dir().join(format!("smooth-watch-{}", std::process::id()));

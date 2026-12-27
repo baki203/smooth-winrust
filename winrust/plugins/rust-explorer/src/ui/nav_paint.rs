@@ -56,6 +56,7 @@ pub(crate) unsafe fn draw_nav(hwnd: HWND, wdc: HDC) {
             let (th, ta) = (hv(5000 + i as i32, hot == i as i32), hv(6000 + i as i32, here == Some(i)));
             let p = press_t(5000 + i as i32);
             if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, if glass { 0.08 } else { 0.3 } * p), sc(10)); }
+            if keyed_row(i) { ring(dc, r, mix(pal().bg, pal().active, ta), sc(10)); }
             if ta > 0.01 && !glass { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
             let line = rc(r.left, y, r.right, y + sc(spacing.nav_row)); // the title line (a drive has its usage bar below it)
             // a drive shows its own coloured icon, as in Explorer; other rows keep their glyph
@@ -134,6 +135,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         WM_ERASEBKGND => return 1,
         WM_NCHITTEST if winrust_common::glass::frame::passes(h, lp) => return HTTRANSPARENT as isize,
         WM_DESTROY => stop_nav_anim(h),
+        WM_SETFOCUS | WM_KILLFOCUS | WM_KEYDOWN if nav_keys(h, m, wp) => {}
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }
         WM_TIMER if wp == 5 => step_nav_anim(h),
         WM_SETCURSOR => {

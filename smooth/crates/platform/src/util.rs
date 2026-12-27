@@ -1,4 +1,5 @@
 //! Small helpers shared by the other modules.
+use smooth_core::i18n::Tongue;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -143,7 +144,8 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    /// The language Windows speaks, as far as it is one of ours.
+    pub tongue: Tongue,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
     pub accent: Option<u32>,
 }
@@ -160,7 +162,11 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            tongue: match (windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff, text(&lang).get(..2)) {
+                (0x15, _) | (_, Some("pl")) => Tongue::Polish,
+                (0x07, _) | (_, Some("de")) => Tongue::German,
+                _ => Tongue::English,
+            },
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
@@ -254,7 +260,15 @@ pub fn earn_foreground() {
     }
 }
 
-pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
+#[cfg(test)]
+thread_local!(static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// `false` when there can be no further thread.
+pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    #[cfg(test)]
+    if REFUSED.get() {
+        return false;
+    }
     // Objects of COM that tell of changes outlive the thread that made them only while somebody is in there.
     static STAY: Once = Once::new();
     STAY.call_once(|| {
@@ -265,9 +279,14 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
         f();
         CoUninitialize();
     });
-    if let Err(e) = r {
+    if let Err(e) = &r {
         eprintln!("cannot start a thread: {e}");
     }
+    r.is_ok()
+}
+/// Do a piece of work that others wait behind. If it panics, that is written down (see `crash.txt`), and the rest goes on.
+pub fn guarded<R>(work: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
 /// Does things one after the other on a thread of its own, which is there only while there is something to do.
@@ -310,7 +329,7 @@ impl<T: Send + 'static> Worker<T> {
             return self.0.more.notify_one();
         }
         let me = self.clone();
-        thread(self.0.name, move || {
+        let begun = thread(self.0.name, move || {
             let mut work = me.0.work.lock().unwrap();
             let mut stay = None;
             loop {
@@ -322,9 +341,11 @@ impl<T: Send + 'static> Worker<T> {
                 }
                 let all = std::mem::take(&mut todo.0);
                 drop(todo);
-                stay = work(&me, all);
+                stay = guarded(|| work(&me, all)).flatten();
             }
         });
+        // Without a thread nobody is at it. The next one to send something tries again.
+        todo.1 = begun;
     }
 }
 
@@ -351,10 +372,13 @@ pub fn file_stem(path: &str) -> String {
 
 /// Seconds since the last key press or mouse move.
 pub fn idle_seconds() -> u32 {
+    idle().as_secs() as u32
+}
+pub fn idle() -> Duration {
     unsafe {
         let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         let _ = GetLastInputInfo(&mut i);
-        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) / 1000
+        Duration::from_millis(windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) as u64)
     }
 }
 
@@ -464,6 +488,36 @@ mod tests {
         assert_eq!(got, [vec![1], vec![7], vec![], vec![]]);
         std::thread::sleep(super::LINGER + ms(100));
         assert!(!w.0.todo.lock().unwrap().1);
+    }
+    #[test]
+    fn a_worker_survives_a_panic() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = super::Worker::new("test", move |all: Vec<u32>| {
+            for n in all {
+                assert_ne!(n, 3, "on purpose");
+                tx.send(n).unwrap();
+            }
+        });
+        for n in 1..=5 {
+            w.send(n);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        std::thread::sleep(super::LINGER + std::time::Duration::from_millis(100));
+        assert!(!w.0.todo.lock().unwrap().1, "it has gone home like after any other work");
+        w.send(6);
+        let got: Vec<u32> = (0..5).map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).collect();
+        assert_eq!(got, [1, 2, 4, 5, 6]);
+    }
+    #[test]
+    fn a_worker_tries_again_when_no_thread_could_start() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = super::Worker::new("test", move |all: Vec<u32>| tx.send(all).unwrap());
+        super::REFUSED.set(true);
+        w.send(1);
+        assert!(!w.0.todo.lock().unwrap().1);
+        super::REFUSED.set(false);
+        w.send(2);
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), [1, 2]);
     }
     #[test]
     fn sums() {

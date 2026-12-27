@@ -164,13 +164,35 @@ impl Shortcut {
         v.push(vk_name(self.vk));
         v
     }
+    /// The key names as they stand on this user's keyboard: `parts` for the eye. Only the file and `parse` have the English ones.
+    pub fn shown(self) -> Vec<String> {
+        let german = crate::lang() == crate::Lang::De;
+        self.parts().into_iter().map(|p| match self.vk {
+            // what the key types here: German has no ";" of its own but an "Ü"
+            vk @ (0xBA..=0xC0 | 0xDB..=0xDF | 0xE2) if p == vk_name(vk) => typed_by(vk).unwrap_or(p),
+            _ if german => GERMAN.iter().find(|n| n.0 == p).map_or(p, |n| n.1.to_string()),
+            _ => p,
+        }).collect()
+    }
     /// The file form: "Win+Shift+S", or "none".
     pub fn format(self) -> String {
         if self.is_none() { "none".into() } else { self.parts().join("+") }
     }
     pub fn display(self) -> String {
-        if self.is_none() { t!("Отключено", "Disabled", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", de: "Deaktiviert", tw: "已停用", uk: "Вимкнено").to_string() } else { self.format() }
+        if self.is_none() { t!("Отключено", "Disabled", ja: "無効", pt: "Desativado", zh: "已禁用", es: "Desactivado", de: "Deaktiviert", tw: "已停用", uk: "Вимкнено").to_string() } else { self.shown().join("+") }
     }
+}
+
+/// What German keyboards and Windows call the keys with another name there.
+const GERMAN: [(&str, &str); 16] = [
+    ("Ctrl", "Strg"), ("Shift", "Umschalt"), ("Space", "Leertaste"), ("Enter", "Eingabe"), ("Backspace", "Rücktaste"), ("Delete", "Entf"), ("Insert", "Einfg"), ("PrtSc", "Druck"),
+    ("Home", "Pos1"), ("End", "Ende"), ("PgUp", "Bild auf"), ("PgDn", "Bild ab"), ("Up", "Pfeil auf"), ("Down", "Pfeil ab"), ("Left", "Pfeil links"), ("Right", "Pfeil rechts"),
+];
+
+fn typed_by(vk: u32) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
+    let c = char::from_u32(unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) } & 0x7FFF_FFFF)?; // the top bit: a dead key
+    (!c.is_control()).then(|| c.to_uppercase().collect())
 }
 
 #[cfg(test)]
@@ -181,6 +203,13 @@ mod tests {
     const C: u32 = MOD_CONTROL;
     const S: u32 = MOD_SHIFT;
     const W: u32 = MOD_WIN;
+
+    #[test]
+    fn every_name_with_a_german_one_is_a_key_or_a_modifier() {
+        for (en, _) in GERMAN { assert!(KEYS.iter().any(|k| k.0 == en) || ["Ctrl", "Shift"].contains(&en), "{en}"); }
+        assert_eq!(sc(C | S, 0x43).format(), "Ctrl+Shift+C", "the file keeps the English names");
+        assert_eq!(sc(C, 0x24).shown().len(), 2);
+    }
 
     #[test]
     fn parses_and_formats() {

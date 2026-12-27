@@ -298,9 +298,14 @@ pub fn visible(h: isize, on: bool) {
         let _ = ShowWindow(hwnd(h), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
     }
 }
+/// The lowest of the black sheets with which the wallpaper program makes the screens dark. Nothing of ours belongs above them.
+fn sheet() -> Option<HWND> {
+    let next = |h: Option<HWND>| unsafe { FindWindowExW(None, h, w!("TapeteDunkel"), w!("Dunkel")) }.ok();
+    std::iter::successors(next(None), |h| next(Some(*h))).filter(|h| unsafe { IsWindowVisible(*h) }.as_bool()).last()
+}
 pub fn raise(h: isize) {
     unsafe {
-        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        let _ = SetWindowPos(hwnd(h), sheet().or(Some(HWND_TOPMOST)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
 pub fn destroy(h: isize) {

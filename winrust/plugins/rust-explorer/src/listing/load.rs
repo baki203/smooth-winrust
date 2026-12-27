@@ -207,6 +207,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         put(list, LVM_SETITEMCOUNT, n, 0);
     }
     unsafe { InvalidateRect(list, ptr::null(), 0) }; // one full repaint: no row of the folder or tab we left stays on screen
+    if !desk() { unsafe { ui::status_dirty(h) }; } // the count, the selection and the order of the rows that are here now
     if let Some(child) = (!desk()).then(|| came_from(&from, &dir)).flatten() {
         select_row(&child);
     }

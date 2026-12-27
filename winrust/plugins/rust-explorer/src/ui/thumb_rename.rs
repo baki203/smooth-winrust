@@ -200,6 +200,17 @@ pub unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: bool, na
     redraw_row(list, item as isize);
 }
 
+/// The name box was painted: it draws the line it was made with itself, also without the style, and that goes.
+pub unsafe fn cover_rename_edge(edit: HWND) {
+    if EDIT_ROW.get() < 0 { return; }
+    let mut r: RECT = std::mem::zeroed();
+    GetClientRect(edit, &mut r);
+    let (dc, brush) = (GetDC(edit), CreateSolidBrush(field_bg()));
+    FrameRect(dc, &r, brush);
+    DeleteObject(brush);
+    ReleaseDC(edit, dc);
+}
+
 /// Prevents SysListView32 from shrinking or shifting the rename EDIT control while typing.
 pub unsafe fn clamp_rename_pos(lp: LPARAM) {
     if EDIT_ROW.get() < 0 { return; }

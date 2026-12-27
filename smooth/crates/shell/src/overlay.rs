@@ -126,10 +126,14 @@ pub enum Slot {
     Sheet,
     Pop,
     Bar(Island),
+    /// By its number, or 0 for what says how many more there are.
+    Card(u16),
 }
 
 pub struct Overlay {
+    /// The part of the monitor the two windows take. Points in them start here.
     pub m: Monitor,
+    pub whole: Monitor,
     pub scale: f32,
     pub ctx: Ctx,
     pub show: isize,
@@ -139,6 +143,8 @@ pub struct Overlay {
     /// The islands, and what opens above them.
     bars: ContainerVisual,
     panels: ContainerVisual,
+    /// Below both: whoever has opened a panel wants to see that.
+    below: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
     wall: Option<(Layer, Rc<Bitmap>)>,
@@ -155,6 +161,8 @@ pub struct Overlay {
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
+    /// Notifications in the corner, from the top.
+    cards: Vec<(u16, Surface)>,
     target: Option<[Frame; 2]>,
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
@@ -179,29 +187,32 @@ fn paint_wall(l: &Layer, b: &Bitmap) -> Result<()> {
 }
 
 impl Overlay {
-    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
+    pub fn new(gfx: &Rc<Gfx>, st: &State, whole: Monitor) -> Result<Overlay> {
+        let m = layout::window(&whole, st.cfg.bar.edge);
         let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
-        Self::inside(gfx, st, m, show, input).inspect_err(|_| {
+        Self::inside(gfx, st, m, whole, show, input).inspect_err(|_| {
             win::destroy(input);
             win::destroy(show);
         })
     }
-    fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
+    fn inside(gfx: &Rc<Gfx>, st: &State, m: Monitor, whole: Monitor, show: isize, input: isize) -> Result<Overlay> {
         let scale = m.scale * st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
-        let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (bars, panels, below) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
+        root.Children()?.InsertAtTop(&below)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
-            m: m.clone(),
+            m,
+            whole,
             scale,
             show,
             input,
@@ -209,6 +220,7 @@ impl Overlay {
             _target: target,
             bars,
             panels,
+            below,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
@@ -223,6 +235,7 @@ impl Overlay {
             menu: None,
             tip: None,
             cargo: None,
+            cards: vec![],
             target: None,
             leaving: vec![],
             fading_drags: vec![],
@@ -267,7 +280,7 @@ impl Overlay {
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()).chain(self.cards.iter_mut().map(|c| &mut c.1)) {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
@@ -276,7 +289,7 @@ impl Overlay {
 
     /// Whether nothing but the bar is there, and all of it stands still.
     pub fn at_rest(&self) -> bool {
-        let panels = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().count();
+        let panels = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().count() + self.cards.len();
         let away = self.leaving.len() + self.fading_drags.len() + self.shot_flight.iter().count() + self.held.iter().count();
         panels + away == 0 && self.bar.iter().all(|(_, s)| matches!(s.what, What::Island(_)) && s.at_rest())
     }
@@ -296,7 +309,7 @@ impl Overlay {
             return;
         }
         let height = (layout::STRIP * self.scale).round() as i32;
-        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
+        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.whole, st.cfg.bar.edge == Edge::Top, height);
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
@@ -442,11 +455,47 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        self.deal(st, motion, dirty)?;
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
+        Ok(())
+    }
+
+    /// The notifications in the corner: a new one comes in over the right edge, and the others make room.
+    fn deal(&mut self, st: &State, motion: Motion, dirty: u32) -> Result<()> {
+        let want = if self.m.id == st.main { layout::cards(st, &self.gfx.shared, self.ctx, self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| b.1.rect)) } else { vec![] };
+        if want.is_empty() && self.cards.is_empty() {
+            return Ok(());
+        }
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let mut old = std::mem::take(&mut self.cards);
+        for (what, r) in want {
+            let key = if let What::Card(k) = what { k } else { 0 };
+            let s = match old.iter().position(|c| c.0 == key) {
+                Some(i) => {
+                    let mut s = old.remove(i).1;
+                    s.update(&cx, &what, r, dirty, motion.panel())?;
+                    s
+                }
+                None => {
+                    let out = if motion.reduced { 0.0 } else { self.ctx.w - r.x + 24.0 };
+                    let mut s = Surface::new(&cx, &self.style, (self.m.w as f32, self.m.h as f32), &what, r.offset(out, 0.0), (1.0, 0.0))?;
+                    // One that comes later slides in below those above it.
+                    self.below.Children()?.InsertAtBottom(&s.glass.root)?;
+                    s.glass.show()?;
+                    s.update(&cx, &what, r, 0, motion.panel())?;
+                    s
+                }
+            };
+            self.cards.push((key, s));
+        }
+        for (_, s) in old {
+            s.glass.pop_out(motion.popover())?;
+            self.leaving.push((s, None));
+        }
         Ok(())
     }
 
@@ -557,7 +606,7 @@ impl Overlay {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
+        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()).chain(self.cards.iter().map(|c| &c.1)) {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
@@ -602,6 +651,7 @@ impl Overlay {
             Slot::Sheet => self.sheet.as_ref(),
             Slot::Pop => self.pop.as_ref(),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
+            Slot::Card(k) => self.cards.iter().find(|c| c.0 == k).map(|c| &c.1),
         }
     }
     /// Do something to a surface that may paint.
@@ -612,6 +662,7 @@ impl Overlay {
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
+            Slot::Card(k) => self.cards.iter_mut().find(|c| c.0 == k).map(|c| &mut c.1),
         }?;
         Some(f(&cx, surface))
     }
@@ -620,13 +671,16 @@ impl Overlay {
         let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop];
         // An open panel covers its neighbours.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
-        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
+        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)).chain(self.card_slots()));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
             let below = || matches!(f.what, What::Island(_)).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
         })
+    }
+    pub fn card_slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.cards.iter().map(|c| Slot::Card(c.0))
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
         let f = self.surface(s)?;
@@ -826,7 +880,7 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()).chain(self.cards.iter_mut().map(|c| &mut c.1)) {
             soon(s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {
@@ -837,7 +891,7 @@ impl Overlay {
             if !keep {
                 let _ = match c {
                     Some(c) => self.bars.Children().and_then(|k| k.Remove(&c.visual)),
-                    None => self.panels.Children().and_then(|k| k.Remove(&s.glass.root)),
+                    None => s.glass.root.Parent().and_then(|p| p.Children()).and_then(|k| k.Remove(&s.glass.root)),
                 };
             }
             keep
@@ -887,9 +941,69 @@ impl Drop for Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Real windows, so it wants a desktop of its own.
+    #[test]
+    #[ignore = "shows windows"]
+    fn cards_come_and_go_on_a_real_screen() {
+        use smooth_platform::notify::Note;
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::System::WinRT::*;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let _queue = unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        win::register().unwrap();
+        let gfx = Gfx::new().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None };
+        for edge in [Edge::Top, Edge::Bottom] {
+            let mut st = State::new(Default::default(), look);
+            st.cfg.bar.edge = edge;
+            let whole = smooth_platform::util::monitors().remove(0);
+            let (motion, shown) = (Motion::default(), Shown::default());
+            st.main = whole.id;
+            let mut o = Overlay::new(&gfx, &st, whole.clone()).unwrap();
+            o.restyle(&st, motion, true, None).unwrap();
+            o.refresh(&st, motion, &shown, views::topic::ALL).unwrap();
+            for h in [o.show, o.input] {
+                let mut r = RECT::default();
+                unsafe { GetWindowRect(smooth_platform::util::hwnd(h), &mut r).unwrap() };
+                let free = (r.top - whole.y, whole.y + whole.h - r.bottom);
+                assert_eq!((r.left, r.right - r.left, free), (whole.x, whole.w, if edge == Edge::Top { (0, 1) } else { (1, 0) }));
+            }
+            let front = unsafe { GetForegroundWindow() };
+            for i in 1..=5u32 {
+                let n = Note { id: i, app: "Chat".into(), aumid: "chat".into(), title: format!("{i}"), body: "Words".into(), at: 0, face: None, link: None };
+                let t = Instant::now();
+                st.cards.add(n, t, Duration::from_secs(6));
+                o.refresh(&st, motion, &shown, views::topic::NOTES).unwrap();
+                println!("{edge:?} card {i}: {:?}", t.elapsed());
+            }
+            assert_eq!(o.card_slots().count(), 4);
+            assert!(unsafe { GetForegroundWindow() } == front, "it has taken the keyboard");
+            // Where the glass is the pointer meets it, the cross in the corner included, and beside it nothing.
+            let (top, r) = (Slot::Card(st.cards.list[0].key), o.cards[0].1.rect);
+            assert!(matches!(o.hit(&st, r.x + 60.0, r.cy()), Some((s, Some(_))) if s == top));
+            let (slot, place) = o.hit(&st, r.right() - 20.0, r.y + 20.0).unwrap();
+            assert!(matches!(o.spot(slot, place.unwrap()).unwrap().0.act, Act::CardClose(k) if k == st.cards.list[0].key));
+            assert!(o.hit(&st, r.x - 5.0, r.cy()).is_none() && o.hit(&st, r.cx(), r.bottom() + 4.0).is_none());
+            assert_eq!(o.region.len(), o.bar.len() * 2 + 4);
+            // One of them goes, and one of those that wait comes in.
+            let was = o.leaving.len();
+            st.cards.remove(st.cards.list[0].key);
+            o.refresh(&st, motion, &shown, views::topic::NOTES).unwrap();
+            assert_eq!((o.card_slots().count(), o.leaving.len(), o.cards[0].1.rect.y), (4, was + 1, r.y));
+            st.cards = Default::default();
+            o.refresh(&st, motion, &shown, views::topic::NOTES).unwrap();
+            std::thread::sleep(motion.popover() * 2);
+            o.tick(Instant::now());
+            assert_eq!((o.card_slots().count(), o.leaving.len()), (0, 0));
+            assert_eq!(o.below.Children().unwrap().Count().unwrap(), 0);
+        }
+    }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None };
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;

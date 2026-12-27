@@ -186,6 +186,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_CREATE => {
             LIST.set(list(h, 1, &[(t!("Диск / раздел", "Disk / partition", tw: "磁碟 / 磁碟分割", uk: "Диск / розділ", es: "Disco / partición", de: "Datenträger / Partition"), 260), (t!("Буква", "Letter", tw: "代號", uk: "Літера", es: "Letra", de: "Buchstabe"), 60), (t!("Метка", "Label", tw: "標籤", uk: "Мітка", es: "Etiqueta", de: "Bezeichnung"), 150), (t!("Файловая система", "File system", tw: "檔案系統", uk: "Файлова система", es: "Sistema de archivos", de: "Dateisystem"), 110), (t!("Размер", "Size", tw: "大小", uk: "Розмір", es: "Tamaño", de: "Größe"), 90), (t!("Свободно", "Free", tw: "可用空間", uk: "Вільно", es: "Libre", de: "Frei"), 90)]) as isize);
             map::create(h);
+            unsafe { winrust_common::glass::child::bars(map::map_h()) }; // its scrollbar on glass
             menu(h, &[(t!("Действие", "Action", tw: "動作", uk: "Дія", es: "Acción", de: "Aktion"), &[
                 (1, t!("Открыть", "Open", tw: "開啟", uk: "Відкрити", es: "Abrir", de: "Öffnen")),
                 (2, t!("Изменить метку…", "Change label…", tw: "變更標籤…", uk: "Змінити мітку…", es: "Cambiar etiqueta…", de: "Bezeichnung ändern…")),

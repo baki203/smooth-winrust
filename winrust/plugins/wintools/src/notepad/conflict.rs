@@ -19,15 +19,17 @@ thread_local! {
     pub(super) static ASK_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// The file changed outside Notepad: a themed window with the four choices. Esc = cancel, Enter = reload.
+/// The file changed outside Notepad: a themed window with the four choices. Esc = cancel, Enter (always IDOK here) = save as:
+/// neither text is lost.
+pub(super) const ASK_RELOAD: i32 = 102;
 pub(super) const ASK_COMPARE: i32 = 100;
-pub(super) const ASK_SAVE_AS: i32 = 101;
+pub(super) const ASK_SAVE_AS: i32 = IDOK;
 
 pub(super) unsafe extern "system" fn ask_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND if lp != 0 && ((wp >> 16) as u32) == BN_CLICKED => {
             let id = (wp & 0xffff) as i32;
-            if id == IDOK || id == IDCANCEL || id == ASK_COMPARE || id == ASK_SAVE_AS {
+            if [ASK_SAVE_AS, IDCANCEL, ASK_COMPARE, ASK_RELOAD].contains(&id) {
                 ASK.set(id);
             }
             0
@@ -62,16 +64,16 @@ pub(super) fn external_choice(owner: HWND, name: &str) -> Choice {
         tw: "「{name}」已在磁碟上變更。要重新載入、比較，或另存到其他檔案嗎？", uk: "«{name}» змінено на диску. Перезавантажити його, порівняти чи зберегти в інший файл?", es: "«{name}» cambió en el disco. ¿Recargarlo, compararlo o guardar en otro archivo?", de: "„{name}“ wurde auf dem Datenträger geändert. Neu laden, vergleichen oder in eine andere Datei speichern?"
     );
     ASK_TEXT.with_borrow_mut(|c| *c = content);
-    let h = window("wintools-ask", title, 540, 210, ask_proc, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
-    let reload = ctl(h, "BUTTON", t!("Загрузить с диска", "Reload from disk", tw: "從磁碟重新載入", uk: "Перезавантажити з диска", es: "Recargar del disco", de: "Neu laden"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, IDOK as usize);
+    let h = window("wintools-ask", title, 580, 210, ask_proc, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_DLGMODALFRAME);
+    let reload = ctl(h, "BUTTON", t!("Загрузить с диска", "Reload from disk", tw: "從磁碟重新載入", uk: "Перезавантажити з диска", es: "Recargar del disco", de: "Neu laden"), WS_TABSTOP, 0, ASK_RELOAD as usize);
     let compare = ctl(h, "BUTTON", t!("Сравнить", "Compare", tw: "比較", uk: "Порівняти", es: "Comparar", de: "Vergleichen"), WS_TABSTOP, 0, ASK_COMPARE as usize);
-    let save_as = ctl(h, "BUTTON", t!("Сохранить как…", "Save as…", tw: "另存新檔…", uk: "Зберегти як…", es: "Guardar como…", de: "Speichern unter…"), WS_TABSTOP, 0, ASK_SAVE_AS as usize);
+    let save_as = ctl(h, "BUTTON", t!("Сохранить как…", "Save as…", tw: "另存新檔…", uk: "Зберегти як…", es: "Guardar como…", de: "Speichern unter…"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ASK_SAVE_AS as usize);
     let cancel = ctl(h, "BUTTON", t!("Отмена", "Cancel", tw: "取消", uk: "Скасувати", es: "Cancelar", de: "Abbrechen"), WS_TABSTOP, 0, IDCANCEL as usize);
-    set_kind(reload, KIND_ACCENT);
+    set_kind(save_as, KIND_ACCENT);
     let (cx, cy) = client(h);
     let (y, bh) = (cy - pick(42, 64), pick(30, 40));
     let mut right = cx - pick(16, 24);
-    for (b, w) in if glass() { [(cancel, 104), (save_as, 136), (compare, 104), (reload, 124)] } else { [(cancel, 92), (save_as, 108), (compare, 96), (reload, 148)] } {
+    for (b, w) in if glass() { [(save_as, 168), (compare, 112), (reload, 112), (cancel, 112)] } else { [(save_as, 124), (compare, 96), (reload, 148), (cancel, 92)] } {
         place(b, right - px(w), y, px(w), bh);
         right -= px(w + 8);
     }
@@ -84,7 +86,7 @@ pub(super) fn external_choice(owner: HWND, name: &str) -> Choice {
         EnableWindow(owner, 0);
         crate::anim::open(h);
         ShowWindow(h, SW_SHOW);
-        SetFocus(reload);
+        SetFocus(save_as);
         let mut m: MSG = std::mem::zeroed();
         while ASK.get() == 0 && winrust_common::msg::next(&mut m) {
             if IsDialogMessageW(h, &m) == 0 {
@@ -97,7 +99,7 @@ pub(super) fn external_choice(owner: HWND, name: &str) -> Choice {
         DestroyWindow(h);
         SetForegroundWindow(owner);
         match picked {
-            id if id == IDOK => Choice::Reload,
+            ASK_RELOAD => Choice::Reload,
             ASK_COMPARE => Choice::Compare,
             ASK_SAVE_AS => Choice::SaveAs,
             _ => Choice::Cancel,
@@ -105,7 +107,7 @@ pub(super) fn external_choice(owner: HWND, name: &str) -> Choice {
     }
 }
 
-/// Puts the file's current bytes into the tab and clears the edited state. true = the tab matches the disk again.
+/// Puts the file's current bytes into the tab; Ctrl+Z brings the typed text back. true = the tab matches the disk again.
 pub(super) fn reload(d: &mut Doc, bytes: Vec<u8>) -> bool {
     let Some((s, enc)) = decode(&bytes) else {
         info(main_h(), &tf!("{}: это не текстовый файл", "{}: not a text file", tw: "{}: 這不是文字檔案", uk: "{}: це не текстовий файл", es: "{}: no es un archivo de texto", de: "{}: keine Textdatei", name(d)));
@@ -113,8 +115,10 @@ pub(super) fn reload(d: &mut Doc, bytes: Vec<u8>) -> bool {
     };
     let e = d.edit as HWND;
     let lf = s.contains('\n') && !s.contains("\r\n");
-    set_text(e, &s);
-    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
+    // one step to undo: the typed text can be had back
+    send(e, EM_SETSEL, 0, -1);
+    super::fill::selection(e, &s);
+    send(e, EM_SETSEL, 0, 0);
     send(e, EM_SETMODIFY, 0, 0);
     (d.enc, d.lf, d.disk, d.text_id, d.base_id) = (enc, lf, Some(bytes.into()), 0, 0);
     let updated = d.clone();

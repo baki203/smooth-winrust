@@ -109,6 +109,7 @@ fn main() {
     if winrust_common::launch::args().nth(1).as_deref() == Some("--settings") {
         return winrust_common::settings::open_and_wait(&winrust_common::launch::args().nth(2).unwrap_or_default());
     }
+    if winrust_picker::companion::start() { return; }
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|t| !bin && !is_this_pc_address(t)) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
@@ -236,7 +237,7 @@ fn main() {
                     continue;
                 }
             }
-            if msg.message == WM_MOUSEWHEEL && folder_wheel(&msg) { continue; }
+            if msg.message == WM_MOUSEWHEEL && folder_wheel(&msg) || ui::tab_key(browser, &msg) { continue; }
             if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
                 let mods = winrust_common::shortcuts::current_mods();
                 let is_undo = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerUndo).matches(mods, msg.wParam as u32);

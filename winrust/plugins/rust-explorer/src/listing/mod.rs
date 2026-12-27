@@ -8,6 +8,7 @@ pub(super) use rows::rows_of;
 mod folder_path;
 mod group;
 mod load;
+mod local_form;
 mod reader;
 mod rows;
 mod select;
@@ -19,6 +20,7 @@ pub(super) use group::{
 };
 #[cfg(test)]
 pub(super) use group::{bucket_of_day, BCTX, BucketCtx};
+pub(crate) use local_form::{decimal, sample_dates, shown_date, shown_day, shown_time};
 pub(super) use load::{icon_groups_changed, load, sync_group_state};
 pub(super) use reader::{Answer, answered, go, refresh_if_changed, reopen};
 pub(super) use rows::{

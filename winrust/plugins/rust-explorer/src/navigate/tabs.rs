@@ -1,5 +1,5 @@
 use crate::*;
-use super::{closed, cur_dir, put, tab_text};
+use super::{closed, missing, cur_dir, put, tab_text};
 #[cfg(test)]
 use super::{col, w};
 
@@ -78,7 +78,7 @@ fn load_tab(h: HWND, i: usize) -> bool {
     wm::NETWORK_NAV.bump();
     let dir = ST.with_borrow(|st| st.tabs[i].dir.clone());
     load(h, dir.clone());
-    if cur_dir() != dir { return false; }
+    if cur_dir() != dir { return missing::tab_missing(h, i, &dir); }
     restore_tab_view(i);
     true
 }
