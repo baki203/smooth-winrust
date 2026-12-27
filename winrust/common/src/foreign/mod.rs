@@ -148,14 +148,13 @@ fn dress(h: HWND) {
             (DWMWA_SYSTEMBACKDROP_TYPE, if see { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_AUTO } as u32),
             (DWMWA_CAPTION_COLOR, if see { DWMWA_COLOR_DEFAULT } else { pal().bg }),
             (DWMWA_TEXT_COLOR, if see { DWMWA_COLOR_DEFAULT } else { pal().text }),
-        ] { if !cut || !matches!(a, DWMWA_BORDER_COLOR | DWMWA_SYSTEMBACKDROP_TYPE) { set(h, a, v); } }
+        ] { if !cut || !matches!(a, DWMWA_WINDOW_CORNER_PREFERENCE | DWMWA_BORDER_COLOR | DWMWA_SYSTEMBACKDROP_TYPE) { set(h, a, v); } }
     }
 }
 
 /// While the corners are cut nothing of the window manager's frame may be seen but its shadow, all of it keeps to the whole
 /// rectangle: no line, no backdrop, and no row of the title bar's colour above the round corners.
 fn own_line(h: HWND, cut: bool) {
-    let top = |y: i32| unsafe { DwmExtendFrameIntoClientArea(h, &windows_sys::Win32::UI::Controls::MARGINS { cyTopHeight: y, ..Default::default() }) };
     unsafe {
         if cut {
             CUT_HAD.with_borrow_mut(|c| if !c.iter().any(|c| c.0 == h as isize) {
@@ -166,25 +165,23 @@ fn own_line(h: HWND, cut: bool) {
                     v
                 });
                 c.push((h as isize, before));
-                // one without a frame made its own shadow this way; as round as the others' it fits the line
-                if frameless(h) { set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32); } else { top(1); }
+                // and told at once, so that what the program does about it is done before the cut
+                corners::frame_drawn(h, false);
+                SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
             });
             set(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32);
             set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+            // told to round them, Windows draws its shadow of 8 pixels even with the frame off
+            set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32);
+            corners::frame_drawn(h, false);
             return;
         }
         let Some((_, before)) = CUT_HAD.with_borrow_mut(|c| c.iter().position(|c| c.0 == h as isize).map(|i| c.swap_remove(i))) else { return };
-        if !chromium(h) && !frameless(h) { top(0); } // some of its programs want that row themselves
+        corners::frame_back(h);
         set(h, DWMWA_SYSTEMBACKDROP_TYPE, before);
         set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
         if NOW.get().0 { dress(h); }
     }
-}
-
-fn chromium(h: HWND) -> bool {
-    let mut name = [0u16; 32];
-    let n = unsafe { GetClassNameW(h, name.as_mut_ptr(), 32) } as usize;
-    String::from_utf16_lossy(&name[..n]).starts_with("Chrome_WidgetWin")
 }
 
 /// Programs like Discord give their line another colour when they come to the front or go from it.
@@ -265,6 +262,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     }
     if m == WM_TIMER {
         unsafe { KillTimer(h, wp) };
+        if NOW.get().1 { corners::again(); }
         came(unsafe { GetForegroundWindow() });
         if NOW.get().1 { lines_away(); }
         return 0;

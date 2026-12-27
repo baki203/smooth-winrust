@@ -1,6 +1,6 @@
 //! Corners as round as the glass's on the windows of other programs. The window manager knows 8 pixels only, so the window
 //! gets a region with larger ones from outside, and a smooth light line right above it covers the steps of that region. The
-//! window manager's own line and backdrop go for as long: they would keep the old shape. The strip beside the edge to take
+//! window manager's own line, shadow and backdrop go for as long: they would keep the old shape. The strip beside the edge to take
 //! the size by is cut off too, so one of ours lies there. A window whose title bar Windows draws keeps its 8 pixels: the
 //! row of buttons would be cut. It only gets the strip.
 //!
@@ -8,11 +8,11 @@
 //! a screen, and it always comes off again:
 //! what was cut is in a file, and what an ended WinRust left behind is put right at the next start. A window with a region
 //! of its own is left alone.
-use super::{dir, edge, framed, wanted};
+use super::{dir, edge, framed, set, wanted};
 use crate::glass;
 use std::{cell::RefCell, ptr::null_mut};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::{Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute}, Gdi::*};
+use windows_sys::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -101,9 +101,23 @@ pub(super) fn clean() {
     for l in s.lines() {
         let Some((h, pid)) = l.split_once(' ').and_then(|(h, p)| Some((h.parse::<isize>().ok()?, p.parse::<u32>().ok()?))) else { continue };
         // a handle can belong to another program by now
-        if pid != 0 && pid_of(h as HWND) == pid { unsafe { SetWindowRgn(h as HWND, null_mut(), 1) }; }
+        if pid != 0 && pid_of(h as HWND) == pid {
+            frame_back(h as HWND);
+            unsafe { SetWindowRgn(h as HWND, null_mut(), 1) };
+        }
     }
     let _ = std::fs::remove_file(p);
+}
+
+/// The frame and the corners as the program had them from Windows.
+pub(super) fn frame_back(h: HWND) {
+    frame_drawn(h, true);
+    unsafe { set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT as u32) };
+}
+
+/// Windows' frame and shadow keep to corners of 8 pixels and showed as a square behind the round ones: off while cut.
+pub(super) fn frame_drawn(h: HWND, on: bool) {
+    unsafe { set(h, DWMWA_NCRENDERING_POLICY, if on { DWMNCRP_USEWINDOWSTYLE } else { DWMNCRP_DISABLED } as u32) };
 }
 
 /// `h` came to the front, changed its place or its size: it is cut for that, or not any more.
@@ -136,7 +150,7 @@ pub(super) fn fit(h: HWND) {
         let mut w = RECT::default();
         GetWindowRect(h, &mut w);
         if known.is_none_or(|k| size(&k) != size(&r)) {
-            let rgn = round(&RECT { left: r.left - w.left, top: r.top - w.top, right: r.right - w.left, bottom: r.bottom - w.top }, glass::px(h, RADIUS));
+            let rgn = cut_of(h, &r, &w);
             // to be told to begin all over again at each step makes a program flicker: it hears only of what came into view
             if SetWindowRgn(h, rgn, !pulled as i32) == 0 { return forget(h); }
             if let Some(k) = known.filter(|_| pulled) { uncover(h, size(&k), size(&r)); }
@@ -144,6 +158,25 @@ pub(super) fn fit(h: HWND) {
     }
     if !glass::line_around(h, r, glass::px(h, RADIUS), edge()) { return open(h); }
     now();
+}
+
+fn cut_of(h: HWND, r: &RECT, w: &RECT) -> HRGN {
+    unsafe { round(&RECT { left: r.left - w.left, top: r.top - w.top, right: r.right - w.left, bottom: r.bottom - w.top }, glass::px(h, RADIUS)) }
+}
+
+/// Windows' frame goes away a moment after the cut, and a program may answer that with a region of its own: look again.
+pub(super) fn again() {
+    let cut = CUTS.with_borrow(|c| c.iter().filter(|c| !c.plain && c.at.right > c.at.left).map(|c| (c.h as HWND, c.at)).collect::<Vec<_>>());
+    for (h, r) in cut {
+        unsafe {
+            let (mut w, has) = (RECT::default(), CreateRectRgn(0, 0, 0, 0));
+            GetWindowRect(h, &mut w);
+            let want = cut_of(h, &r, &w);
+            // the same one again would only make the program draw itself for nothing
+            if GetWindowRgn(h, has) != RGN_ERROR && EqualRgn(has, want) != 0 { DeleteObject(want); } else { SetWindowRgn(h, want, 1); }
+            DeleteObject(has);
+        }
+    }
 }
 
 /// A strip is about to make `h` larger by `more`, `goes`: at its left or its top side. The cut belongs to the upper left corner of

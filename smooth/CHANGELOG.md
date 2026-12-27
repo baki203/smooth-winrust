@@ -3,6 +3,10 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.5
+
+- Windows of other programs: the round corners are clean, no square shadow behind them. They now cast a soft round shadow of their own.
+
 ## 0.11.4
 
 - Windows of other programs: no dark square left in the round corners.

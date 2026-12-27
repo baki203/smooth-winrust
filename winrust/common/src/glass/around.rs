@@ -20,7 +20,7 @@ pub(crate) fn line_around(h: HWND, r: RECT, radius: i32, color: u32) -> bool {
 pub(crate) fn along(h: HWND, r: &RECT) -> bool {
     #[cfg(feature = "glass")]
     {
-        let own = super::line::of(h).inspect(|l| to(*l, r.left, r.top)).is_some();
+        let own = super::line::moved(h, r.left, r.top);
         super::grip::along(h, r) || own
     }
     #[cfg(not(feature = "glass"))]
