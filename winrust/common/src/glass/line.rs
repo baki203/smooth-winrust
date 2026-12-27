@@ -16,11 +16,10 @@ pub(crate) const WIDE: f32 = 1.5;
 
 struct Line { over: isize, h: HWND, _target: DesktopWindowTarget, root: ContainerVisual, all: ShapeVisual, night: ShapeVisual, clip: CompositionRoundedRectangleGeometry, shape: CompositionRoundedRectangleGeometry, stroke: CompositionSpriteShape, dark: CompositionRoundedRectangleGeometry, shade: CompositionSpriteShape }
 
-/// Windows' shadow reaches this far under the edge, with corners of its own there.
-const UNDER: f32 = 1.0;
-const UNDER_ROUND: f32 = 6.0;
+/// The corners Windows' own shadow keeps around the window.
+const UNDER_ROUND: f32 = 8.0;
 /// The shadow of Windows right at the edge of a dark window, measured at the top and the bottom.
-const SHADOW: [u8; 2] = [48, 112];
+const SHADOW: [u8; 2] = [24, 52]; // 9 % beside the top, 20 % beside the bottom; darker stood out as a square corner
 
 impl Drop for Line {
     fn drop(&mut self) { unsafe { DestroyWindow(self.h) }; }
@@ -62,8 +61,8 @@ impl Line {
         let half = WIDE / 2.0;
         let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         for v in [self.root.cast::<Visual>()?, self.all.cast()?, self.night.cast()?] { v.SetSize(Vector2 { X: w, Y: h })?; }
-        self.clip.SetOffset(Vector2 { X: UNDER, Y: UNDER * 2.0 })?; // one row of the frame lies above the picture
-        self.clip.SetSize(Vector2 { X: w - UNDER * 2.0, Y: h - UNDER * 3.0 })?;
+        self.clip.SetOffset(Vector2 { X: 0.0, Y: 1.0 })?; // one row of the frame lies above the picture
+        self.clip.SetSize(Vector2 { X: w, Y: h - 1.0 })?;
         self.clip.SetCornerRadius(Vector2 { X: UNDER_ROUND, Y: UNDER_ROUND })?;
         self.shape.SetOffset(Vector2 { X: half, Y: half })?;
         self.shape.SetSize(Vector2 { X: w - WIDE, Y: h - WIDE })?;

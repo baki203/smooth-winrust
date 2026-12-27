@@ -223,7 +223,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                         ScreenToClient(lp as HWND, &mut at);
                     }
                     switch(i);
-                    if at.x > client(lp as HWND).0 - pick(30, 36) {
+                    if at.x > client(lp as HWND).0 - pick(30, 28) {
                         close_tab();
                     }
                 }

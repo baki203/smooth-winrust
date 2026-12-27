@@ -12,8 +12,8 @@ pub(super) fn fit(n: usize, room: i32, min: i32, max: i32) -> (i32, usize) {
 
 /// As `fit` for the window as it is: when not all are shown, the buttons to turn the strip need their place too.
 pub(super) fn fitted(n: usize, cx: i32) -> (i32, usize) {
-    let all = fit(n, room(cx), px(140), px(220));
-    if all.1 >= n { all } else { fit(n, room(cx) - 2 * pick(36, 44), px(140), px(220)) }
+    let all = fit(n, room(cx), px(96), px(200));
+    if all.1 >= n { all } else { fit(n, room(cx) - 2 * step(), px(96), px(200)) }
 }
 
 /// The leftmost tab after a step to one side: nearly all of the shown ones make way, one stays to keep the place.

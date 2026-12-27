@@ -129,8 +129,8 @@ fn glass_button(c: &NMCUSTOMDRAW, kind: usize, caption: &str, level: f32, presse
             if active || level > 0.0 { draw::round(dc, &r, 1, back, None); }
             let ink = if active { p.text } else { mix(p.dim, p.text, level) };
             let cross = active || level > 0.0;
-            label(dc, caption, RECT { left: r.left + px(16), right: r.right - px(if cross { 36 } else { 16 }), ..r }, ink, DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
-            if cross { draw::glyph(dc, "\u{E8BB}", RECT { left: r.right - px(36), right: r.right - px(8), ..r }, p.dim, 7); }
+            label(dc, caption, RECT { left: r.left + px(10), right: r.right - px(if cross { 26 } else { 8 }), ..r }, ink, DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+            if cross { draw::glyph(dc, "\u{E8BB}", RECT { left: r.right - px(26), right: r.right - px(4), ..r }, p.dim, 7); }
         }
         KIND_FLAT_STRIP => {
             let t = level.max(down);

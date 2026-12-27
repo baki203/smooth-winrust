@@ -121,9 +121,12 @@ pub(super) fn strip_h() -> i32 { pick(STRIP, 56) }
 fn row_h() -> i32 { pick(ROW, 48) }
 fn status_h() -> i32 { pick(STATUS, 40) }
 
+/// How far apart the small buttons beside the tabs stand: narrow, so that more tabs fit.
+pub(super) fn step() -> i32 { pick(30, 32) }
+
 /// The room for tabs in a window `cx` wide, beside the two round buttons and the window's own.
 pub(super) fn room(cx: i32) -> i32 {
-    if glass() { winrust_common::glass::frame::buttons_left(main_h(), cx) - px(12) - 2 * px(44) } else { cx - 2 * px(36) - px(16) }
+    if glass() { winrust_common::glass::frame::buttons_left(main_h(), cx) - px(12) - 2 * step() } else { cx - 2 * step() - px(16) }
 }
 
 /// The controls in the title row; the rest of it moves the window.
@@ -141,7 +144,7 @@ pub(super) fn layout() {
     let (cx, cy) = client(h);
     let docs = DOCS.with_borrow(Clone::clone);
     let (strip, row, status) = (strip_h(), row_h(), status_h());
-    let plus = pick(36, 44);
+    let plus = step();
     let (left, gap, low) = (pick(8, 12), pick(2, 8), if glass() { strip - px(16) } else { strip - px(8) });
     let (width, shown) = super::strip::fitted(docs.len(), cx);
     let first = FIRST.get().min(docs.len().saturating_sub(shown));
@@ -155,10 +158,10 @@ pub(super) fn layout() {
     }
     let end = pick(10, 12) + shown.min(docs.len()) as i32 * width;
     let (top, size) = if glass() { (px(8), low) } else { (px(10), strip - px(14)) };
-    place(unsafe { GetDlgItem(h, 90) }, end, top, plus - px(4), size);
+    place(unsafe { GetDlgItem(h, 90) }, end, top, plus - px(2), size);
     for (i, id) in [LIST, TURN, TURN + 1].into_iter().enumerate() {
         let b = unsafe { GetDlgItem(h, id as i32) };
-        place(b, end + plus * (i as i32 + 1), top, plus - px(4), size);
+        place(b, end + plus * (i as i32 + 1), top, plus - px(2), size);
         unsafe { ShowWindow(b, if shown < docs.len() { SW_SHOWNA } else { SW_HIDE }) };
     }
     let mut x = px(24);
