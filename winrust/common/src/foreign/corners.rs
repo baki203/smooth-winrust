@@ -4,7 +4,8 @@
 //! the size by is cut off too, so one of ours lies there. A window whose title bar Windows draws keeps its 8 pixels: the
 //! row of buttons would be cut. It only gets the strip.
 //!
-//! The region goes while the window is moved, sized, maximized, snapped or fills a screen, and it always comes off again:
+//! The region goes along with every step of a move or a new size. It goes away while the window is maximized, snapped or fills
+//! a screen, and it always comes off again:
 //! what was cut is in a file, and what an ended WinRust left behind is put right at the next start. A window with a region
 //! of its own is left alone.
 use super::{dir, edge, framed, wanted};
@@ -119,31 +120,63 @@ pub(super) fn fit(h: HWND) {
         CUTS.with_borrow_mut(|c| c.push(Cut { h: h as isize, pid, hook, at: RECT::default(), plain: !own_title(h) }));
         note();
     }
-    if plain(h) {
-        let r = frame(h);
-        CUTS.with_borrow_mut(|c| if let Some(c) = c.iter_mut().find(|c| c.h == h as isize) { c.at = r; });
-        return glass::grip_around(h, r, glass::px(h, 8));
-    }
-    super::own_line(h, true);
-    let r = seen(h);
+    let r = if plain(h) { frame(h) } else { seen(h) };
     let same = |a: &RECT| (a.left, a.top, a.right, a.bottom) == (r.left, r.top, r.right, r.bottom);
     let size = |a: &RECT| (a.right - a.left, a.bottom - a.top);
+    let now = || CUTS.with_borrow_mut(|c| if let Some(c) = c.iter_mut().find(|c| c.h == h as isize) { c.at = r; });
+    // only moved: many times a second while the pointer holds it
+    if known.is_some_and(|k| size(&k) == size(&r) && !same(&k)) && glass::along(h, &r) { return now(); }
+    if plain(h) {
+        now();
+        return glass::grip_around(h, r, glass::px(h, 8));
+    }
+    let pulled = glass::pulled(h);
+    if !pulled { super::own_line(h, true); }
     unsafe {
         let mut w = RECT::default();
         GetWindowRect(h, &mut w);
         if known.is_none_or(|k| size(&k) != size(&r)) {
             let rgn = round(&RECT { left: r.left - w.left, top: r.top - w.top, right: r.right - w.left, bottom: r.bottom - w.top }, glass::px(h, RADIUS));
-            if SetWindowRgn(h, rgn, 1) == 0 { return forget(h); }
+            // to be told to begin all over again at each step makes a program flicker: it hears only of what came into view
+            if SetWindowRgn(h, rgn, !pulled as i32) == 0 { return forget(h); }
+            if let Some(k) = known.filter(|_| pulled) { uncover(h, size(&k), size(&r)); }
         }
     }
     if !glass::line_around(h, r, glass::px(h, RADIUS), edge()) { return open(h); }
-    if !known.is_some_and(|k| same(&k)) { CUTS.with_borrow_mut(|c| if let Some(c) = c.iter_mut().find(|c| c.h == h as isize) { c.at = r; }); }
+    now();
+}
+
+/// A strip is about to make `h` larger by `more`, `goes`: at its left or its top side. The cut belongs to the upper left corner of
+/// the window. So at the right and the bottom it shrinks first, and nothing shows the square corner; where the other sides go,
+/// it grows first, and nothing is missing at the far edge.
+pub(super) fn before(h: HWND, more: (i32, i32), goes: (bool, bool)) {
+    if plain(h) || !CUTS.with_borrow(|c| c.iter().any(|c| c.h == h as isize && c.at.right > c.at.left)) { return; }
+    let by = |d: i32, far: bool| if far { d.max(0) } else { d.min(0) };
+    let (x, y) = (by(more.0, goes.0), by(more.1, goes.1));
+    if (x, y) == (0, 0) { return; }
+    let (r, mut w) = (seen(h), RECT::default());
+    unsafe {
+        GetWindowRect(h, &mut w);
+        SetWindowRgn(h, round(&RECT { left: r.left - w.left, top: r.top - w.top, right: r.right - w.left + x, bottom: r.bottom - w.top + y }, glass::px(h, RADIUS)), 0);
+    }
+}
+
+/// The cut let more of `h` be seen after it grew from `old` to `new`: a strip at the right, one at the bottom, and what the old
+/// corners hid. Windows itself tells a program only of what the cut showed at that moment.
+fn uncover(h: HWND, old: (i32, i32), new: (i32, i32)) {
+    let far = glass::px(h, RADIUS);
+    for (grew, r) in [
+        (new.0 > old.0, RECT { left: old.0 - far, top: 0, right: new.0, bottom: new.1 }),
+        (new.1 > old.1, RECT { left: 0, top: old.1 - far, right: new.0, bottom: new.1 }),
+    ] {
+        if grew { unsafe { RedrawWindow(h, &r, null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN) }; }
+    }
 }
 
 /// It keeps the corners of Windows.
 fn plain(h: HWND) -> bool { CUTS.with_borrow(|c| c.iter().any(|c| c.h == h as isize && c.plain)) }
 
-/// The whole window again, for as long as it is moved or fills the screen.
+/// The whole window again, for as long as it fills the screen.
 fn open(h: HWND) {
     glass::line_gone(h);
     if !plain(h) {
@@ -175,18 +208,10 @@ unsafe extern "system" fn moved(_: HWINEVENTHOOK, event: u32, h: HWND, object: i
     match event {
         EVENT_OBJECT_DESTROY => forget(h),
         EVENT_OBJECT_HIDE => glass::line_gone(h),
-        EVENT_OBJECT_SHOW | EVENT_OBJECT_LOCATIONCHANGE if !HELD.with(|k| k.get() == h as isize) => fit(h),
+        EVENT_OBJECT_SHOW => fit(h),
+        EVENT_OBJECT_LOCATIONCHANGE if !glass::pulled(h) => fit(h),
         _ => {}
     }
-}
-
-thread_local!(static HELD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) }); // the window the pointer moves now
-
-/// The pointer takes a window by its title or its edge, or lets go of it.
-pub(super) fn held(h: HWND, start: bool) {
-    if !CUTS.with_borrow(|c| c.iter().any(|c| c.h == h as isize)) { return; }
-    HELD.with(|k| k.set(if start { h as isize } else { 0 }));
-    if start { open(h) } else { fit(h) }
 }
 
 #[cfg(test)]

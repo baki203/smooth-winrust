@@ -122,7 +122,7 @@ fn row_h() -> i32 { pick(ROW, 48) }
 fn status_h() -> i32 { pick(STATUS, 40) }
 
 /// The room for tabs in a window `cx` wide, beside the two round buttons and the window's own.
-fn room(cx: i32) -> i32 {
+pub(super) fn room(cx: i32) -> i32 {
     if glass() { winrust_common::glass::frame::buttons_left(main_h(), cx) - px(12) - 2 * px(44) } else { cx - 2 * px(36) - px(16) }
 }
 
@@ -134,42 +134,7 @@ pub(super) fn title_taken(h: HWND, p: POINT) -> bool {
 pub(super) const MENUS: usize = 91; // 91..=93
 
 pub(super) const LIST: usize = 94; // the button that lists every tab, there when they do not all fit
-
-/// How wide a tab is and how many of `n` are shown in `room`: never narrower than `min`, so its name can be read.
-pub(super) fn fit(n: usize, room: i32, min: i32, max: i32) -> (i32, usize) {
-    let n = n.max(1);
-    if room / n as i32 >= min { return ((room / n as i32).min(max), n); }
-    let shown = (room / min).clamp(1, n as i32);
-    (room / shown, shown as usize)
-}
-
-/// Turns the strip so that tab `i` is in it.
-pub(super) fn reveal(i: usize) {
-    let (_, shown) = fit(DOCS.with_borrow(Vec::len), room(client(main_h()).0), px(140), px(220));
-    FIRST.set(FIRST.get().clamp((i + 1).saturating_sub(shown), i));
-}
-
-/// The menu with every tab; the picked one.
-pub(super) fn pick_tab() -> Option<usize> {
-    let h = main_h();
-    let mut r: RECT = unsafe { std::mem::zeroed() };
-    unsafe {
-        GetWindowRect(GetDlgItem(h, LIST as i32), &mut r);
-        let m = CreatePopupMenu();
-        let mut labels = 0;
-        for (i, d) in DOCS.with_borrow(Clone::clone).iter().enumerate() {
-            let label = format!("{}{}", if modified(d.edit as HWND) { "● " } else { "" }, name(d)).replace('\t', " ");
-            let label = theme::add_menu_label(&label);
-            if i == 0 { labels = label; }
-            AppendMenuW(m, MF_OWNERDRAW | if i == CUR.get() { MF_CHECKED } else { 0 }, i + 1, label as *const u16);
-        }
-        theme::mark_checkable_menu(m);
-        let id = theme::popup(m, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, r.right, r.bottom + pick(2, 8), h);
-        DestroyMenu(m);
-        theme::forget_menu_labels(labels);
-        (id > 0).then(|| id as usize - 1)
-    }
-}
+pub(super) const TURN: usize = 95; // 95, 96: the tabs further left and right, there at the same time
 
 pub(super) fn layout() {
     let h = main_h();
@@ -178,7 +143,7 @@ pub(super) fn layout() {
     let (strip, row, status) = (strip_h(), row_h(), status_h());
     let plus = pick(36, 44);
     let (left, gap, low) = (pick(8, 12), pick(2, 8), if glass() { strip - px(16) } else { strip - px(8) });
-    let (width, shown) = fit(docs.len(), room(cx), px(140), px(220));
+    let (width, shown) = super::strip::fitted(docs.len(), cx);
     let first = FIRST.get().min(docs.len().saturating_sub(shown));
     FIRST.set(first);
     for (i, d) in docs.iter().enumerate() {
@@ -191,9 +156,11 @@ pub(super) fn layout() {
     let end = pick(10, 12) + shown.min(docs.len()) as i32 * width;
     let (top, size) = if glass() { (px(8), low) } else { (px(10), strip - px(14)) };
     place(unsafe { GetDlgItem(h, 90) }, end, top, plus - px(4), size);
-    let list = unsafe { GetDlgItem(h, LIST as i32) };
-    place(list, end + plus, top, plus - px(4), size);
-    unsafe { ShowWindow(list, if shown < docs.len() { SW_SHOWNA } else { SW_HIDE }) };
+    for (i, id) in [LIST, TURN, TURN + 1].into_iter().enumerate() {
+        let b = unsafe { GetDlgItem(h, id as i32) };
+        place(b, end + plus * (i as i32 + 1), top, plus - px(4), size);
+        unsafe { ShowWindow(b, if shown < docs.len() { SW_SHOWNA } else { SW_HIDE }) };
+    }
     let mut x = px(24);
     for i in 0..3 {
         let b = unsafe { GetDlgItem(h, (MENUS + i) as i32) };

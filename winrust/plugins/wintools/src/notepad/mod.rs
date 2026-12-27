@@ -8,6 +8,7 @@ mod print;
 mod session;
 mod session_store;
 mod state;
+mod strip;
 mod tabs;
 mod writer;
 
@@ -71,7 +72,8 @@ pub fn run(path: Option<PathBuf>) {
 mod tests {
     use super::codec::{Enc, decode, encode, nul_preview, replace_all};
     use super::conflict::{Change, diff};
-    use super::state::{Doc, first_line, fit};
+    use super::state::{Doc, first_line};
+    use super::strip::{fit, turned};
     use std::path::PathBuf;
     use super::tabs::{norm_key, same_key};
 
@@ -128,6 +130,15 @@ mod tests {
         assert_eq!(fit(5, 700, 140, 220), (140, 5));
         assert_eq!(fit(43, 700, 140, 220), (140, 5));
         assert_eq!(fit(43, 60, 140, 220), (60, 1)); // a very narrow window still has one
+    }
+
+    #[test]
+    fn the_arrows_reach_every_tab_and_stop_at_both_ends() {
+        let (mut at, mut seen) = (0, vec![]);
+        for _ in 0..20 { seen.extend(at..at + 5); at = turned(at, 5, 43, true); }
+        assert!((0..43).all(|i| seen.contains(&i)) && at == 38);
+        assert_eq!((turned(38, 5, 43, false), turned(2, 5, 43, false), turned(0, 5, 43, false)), (34, 0, 0));
+        assert_eq!(turned(3, 1, 9, true), 4); // a very narrow window
     }
 
     #[test]

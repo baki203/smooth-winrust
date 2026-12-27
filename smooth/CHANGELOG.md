@@ -3,6 +3,24 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.3
+
+### New
+
+- Two arrows beside the tabs of WinRust's Notepad turn to the tabs further left and right. They are there when not all of them fit.
+
+### Better
+
+- With round corners on, the windows of other programs follow the pointer in step with the screen when their size is changed, and stay round while they are moved or sized.
+- Programs without any frame of their own get the round corners too.
+
+### Fixed
+
+- Taking such a window by its edge did nothing in many programs, Claude and Discord among them.
+- A window that was just opened got its round corners only after another one had been in front.
+- The strip to take a window by no longer covers small close buttons in the upper corner, like Telegram's.
+- Trying out the colours and styles in WinRust Settings switched the round corners of other programs off. The switch has a place of its own now: whoever had it on turns it on once more, in WinRust Settings under Personalization.
+
 ## 0.11.2
 
 ### New

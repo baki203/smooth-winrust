@@ -28,8 +28,9 @@ Based on [WinRust](https://github.com/HuhDept/WinRust) 0.8.9, commit `6f872c9213
 - The file manager drops whole columns in a narrow window instead of cutting values, rolls its tabs, says why a folder cannot be opened, leads back from a search, and can be used by keyboard alone.
 - Notepad saves its tabs while you type without a pause, opens long files with umlauts in a fraction of the time, keeps mixed line ends, and has a context menu.
 - The calculator reads and writes numbers the way Windows is set to.
-- With round corners on, the windows of other programs can be resized right at the edge one sees, all around the curve. An invisible strip above the edge takes the button and hands it on.
+- With round corners on, the windows of other programs can be resized right at the edge one sees, all around the curve. An invisible strip above the edge takes the button and sizes the window itself, one step for each picture of the screen. Windows without any frame are rounded too.
 - The Task Manager counts the memory that belongs to a program alone, as Windows' own does.
+- Notepad has arrows beside its tabs when they do not all fit.
 - Keeps the edge that stands still at its place while a glass window is resized.
 - Gives back the memory that idle parts of Windows' old shell hold.
 - Has the styles Lagoon and Sakura already, taken from WinRust's development version (commit `004cd38`).

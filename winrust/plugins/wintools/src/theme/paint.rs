@@ -138,6 +138,8 @@ fn glass_button(c: &NMCUSTOMDRAW, kind: usize, caption: &str, level: f32, presse
             match caption {
                 "+" => draw::glyph(dc, "\u{E710}", r, p.text, 9),
                 "⌄" => draw::glyph(dc, "\u{E70D}", r, p.text, 9),
+                "‹" => draw::glyph(dc, "\u{E76B}", r, p.text, 9),
+                "›" => draw::glyph(dc, "\u{E76C}", r, p.text, 9),
                 _ => label(dc, caption, r, p.text, DT_CENTER | DT_NOPREFIX),
             }
         }

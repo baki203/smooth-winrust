@@ -5,7 +5,7 @@
 use super::{px, wide};
 use std::{cell::{Cell, RefCell}, ptr::{null, null_mut}};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_DIFF, SetWindowRgn};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_AND, RGN_DIFF, SetWindowRgn};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -16,6 +16,8 @@ const BAND: i32 = 12;
 const LEG: i32 = 52;
 /// The band over the side of another program's window: its scroll bar may begin right there.
 const OVER: i32 = 4;
+/// And over its upper corners: small title buttons, like Telegram's, reach right into them.
+const HIGH: i32 = 5;
 
 struct Grip { over: isize, h: HWND, size: Cell<(i32, i32, i32)>, above: Cell<bool> }
 
@@ -51,16 +53,22 @@ fn nearest(p: POINT, w: i32, h: i32, radius: i32, at: &impl Fn(i32) -> i32) -> (
     }, deep, corner)
 }
 
-/// What a strip above a window of `w` x `h` covers, from `out` outside: `side` deep at the sides and `band` along the arcs.
-unsafe fn ring(w: i32, h: i32, radius: i32, out: i32, side: i32, band: i32) -> HRGN {
+/// What a strip above a window of `w` x `h` covers, from `out` outside: `side` deep at the sides, `high` along the upper arcs
+/// and `band` along the lower ones.
+unsafe fn ring(w: i32, h: i32, radius: i32, out: i32, side: i32, (high, band): (i32, i32)) -> HRGN {
     let flat = 1.0 - std::f32::consts::FRAC_1_SQRT_2; // from the square corner to the arc, for a radius of 1
-    let arc = (radius as f32 - (radius - band) as f32 * std::f32::consts::FRAC_1_SQRT_2 - side as f32).max(0.0) / flat;
-    let (d, inner) = ((radius + out) * 2, arc as i32 * 2);
+    let d = (radius + out) * 2;
     unsafe {
         let all = CreateRoundRectRgn(0, 0, w + out * 2 + 1, h + out * 2 + 1, d, d);
-        let hole = CreateRoundRectRgn(out + side, out + side, out + w - side + 1, out + h - side + 1, inner, inner);
-        CombineRgn(all, all, hole, RGN_DIFF);
-        DeleteObject(hole);
+        for (deep, from, to) in [(high, 0, out + h / 2), (band, out + h / 2, h + out * 2)] {
+            let inner = ((radius as f32 - (radius - deep) as f32 * std::f32::consts::FRAC_1_SQRT_2 - side as f32).max(0.0) / flat) as i32 * 2;
+            let hole = CreateRoundRectRgn(out + side, out + side, out + w - side + 1, out + h - side + 1, inner, inner);
+            let half = CreateRectRgn(0, from, w + out * 2, to);
+            CombineRgn(hole, hole, half, RGN_AND);
+            CombineRgn(all, all, hole, RGN_DIFF);
+            DeleteObject(half);
+            DeleteObject(hole);
+        }
         all
     }
 }
@@ -82,6 +90,8 @@ pub(super) fn is(h: HWND) -> bool { GRIPS.with(|g| g.try_borrow().is_ok_and(|g| 
 /// Deeper than this the program's own controls and the buttons come first.
 pub(super) fn first(h: HWND) -> i32 { px(h, SIDE) }
 
+fn point(lp: LPARAM) -> POINT { POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 } }
+
 fn owner(h: HWND) -> HWND { unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) as HWND } }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -100,6 +110,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 // above a window it is only where the edge is, by its region
                 if above { nearest(p, w, ht, radius, &at).0 as LRESULT } else { zone(p, w, ht, radius, at).map_or(HTNOWHERE, |z| z.0) as LRESULT }
             }
+            WM_NCLBUTTONDOWN if !over.is_null() && GRIPS.with(|g| g.try_borrow().is_ok_and(|g| g.iter().any(|g| g.h == h && g.above.get()))) => {
+                SetForegroundWindow(over);
+                super::pull::begin(h, over, wp as u32, point(lp));
+                0
+            }
+            WM_MOUSEMOVE => {
+                let mut p = point(lp);
+                ClientToScreen(h, &mut p);
+                super::pull::go(p);
+                0
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => { super::pull::end(); 0 }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if !over.is_null() => {
                 SetForegroundWindow(over);
                 PostMessageW(over, m, wp, lp);
@@ -134,7 +156,8 @@ pub(super) fn over(h: HWND, r: &RECT, radius: i32, behind: HWND) { lay(h, r, rad
 
 fn lay(h: HWND, r: &RECT, radius: i32, behind: Option<HWND>) {
     // a program of another make (`bare`) may have no frame at all and size itself: its box to maximize tells it can
-    let can = WS_THICKFRAME | if unsafe { GetPropW(h, wide(super::MARK).as_ptr()) } as usize >= super::RAW { WS_MAXIMIZEBOX } else { 0 };
+    let bare = behind.is_some() || unsafe { GetPropW(h, wide(super::MARK).as_ptr()) } as usize >= super::RAW;
+    let can = WS_THICKFRAME | if bare { WS_MAXIMIZEBOX } else { 0 };
     let wanted = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32 & can != 0 && super::floats(h);
     if !wanted { return hide(h); }
     GRIPS.with(|g| {
@@ -147,12 +170,18 @@ fn lay(h: HWND, r: &RECT, radius: i32, behind: Option<HWND>) {
             // both are asked, not just the first that differs
             if (g.size.replace(size) != size) | (g.above.replace(behind.is_some()) != behind.is_some()) {
                 let d = (radius + out) * 2;
-                let rgn = if behind.is_some() { ring(w - out * 2, ht - out * 2, radius, out, px(h, OVER), px(h, BAND)) } else { CreateRoundRectRgn(0, 0, w + 1, ht + 1, d, d) };
+                let rgn = if behind.is_some() { ring(w - out * 2, ht - out * 2, radius, out, px(h, OVER), (px(h, HIGH), px(h, BAND))) } else { CreateRoundRectRgn(0, 0, w + 1, ht + 1, d, d) };
                 SetWindowRgn(g.h, rgn, 0); // Windows keeps the region
             }
             SetWindowPos(g.h, behind.unwrap_or(h), r.left - out, r.top - out, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         }
     });
+}
+
+/// The strip of `h` goes where that window went. False: there is none.
+pub(super) fn along(h: HWND, r: &RECT) -> bool {
+    let strip = GRIPS.with(|g| g.try_borrow().ok().and_then(|g| g.iter().find(|g| g.over == h as isize).map(|g| g.h)));
+    strip.inspect(|s| super::around::to(*s, r.left - px(h, OUT), r.top - px(h, OUT))).is_some()
 }
 
 pub(super) fn hide(h: HWND) {
@@ -190,7 +219,7 @@ mod tests {
     fn above_another_window_the_strip_covers_the_edge_one_sees() {
         use windows_sys::Win32::Graphics::Gdi::PtInRegion;
         for radius in [28, 8] {
-            let rgn = unsafe { ring(1000, 600, radius, 14, OVER, BAND) };
+            let rgn = unsafe { ring(1000, 600, radius, 14, OVER, (HIGH, BAND)) };
             let has = |x: i32, y: i32| unsafe { PtInRegion(rgn, x + 14, y + 14) } != 0;
             // on the sides and just outside of them, but not on what the program shows
             for (x, y) in [(500, 0), (500, 3), (500, -12), (0, 300), (3, 300), (-12, 300), (999, 300), (996, 300), (500, 599), (1011, 300)] { assert!(has(x, y), "{radius}: {x} {y}"); }
@@ -199,10 +228,11 @@ mod tests {
             let arc = (radius as f32 * (1.0 - std::f32::consts::FRAC_1_SQRT_2)) as i32;
             for d in [0, arc, arc + 3, arc + 6] {
                 for (x, y, part) in [(d, d, HTTOPLEFT), (999 - d, d, HTTOPRIGHT), (d, 599 - d, HTBOTTOMLEFT), (999 - d, 599 - d, HTBOTTOMRIGHT)] {
-                    assert!(has(x, y), "{radius}: {x} {y}");
+                    assert_eq!(has(x, y), y > 300 || d < arc + 6, "{radius}: {x} {y}");
                     assert_eq!(nearest(POINT { x, y }, 1000, 600, radius, &|v| v).0, part);
                 }
             }
+            assert!(!has(999 - 18, 12) && !has(999 - 12, 12), "Telegram's cross");
             unsafe { DeleteObject(rgn) };
         }
     }

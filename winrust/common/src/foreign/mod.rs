@@ -19,7 +19,7 @@ mod corners;
 #[derive(Clone, Copy)]
 pub enum Switch { Glass, Corners }
 
-fn file(s: Switch) -> &'static str { match s { Switch::Glass => "foreign.txt", Switch::Corners => "corners.txt" } }
+fn file(s: Switch) -> &'static str { match s { Switch::Glass => "foreign.txt", Switch::Corners => "foreign-corners.txt" } }
 
 /// WinRust's data folder; a test has one of its own.
 fn dir() -> Option<std::path::PathBuf> {
@@ -81,11 +81,18 @@ fn program(h: HWND) -> Option<String> {
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
-/// A normal window with a frame of Windows' that does not cover a screen.
+/// The main window of a program that draws even its title itself and wants no frame at all: it is in the taskbar, has a name and
+/// can be made small or large.
+fn frameless(h: HWND) -> bool {
+    let (s, ex) = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32) };
+    s & WS_CAPTION == 0 && s & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) != 0 && ex & WS_EX_APPWINDOW != 0 && ex & WS_EX_LAYERED == 0 && unsafe { GetWindowTextLengthW(h) } > 0
+}
+
+/// A normal window, with a frame of Windows' or none (`frameless`), that does not cover a screen.
 fn framed(h: HWND) -> bool {
     unsafe {
         let (s, ex) = (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32);
-        if IsWindowVisible(h) == 0 || s & WS_CHILD != 0 || s & WS_CAPTION != WS_CAPTION || ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 { return false; }
+        if IsWindowVisible(h) == 0 || s & WS_CHILD != 0 || s & WS_CAPTION != WS_CAPTION && !frameless(h) || ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 { return false; }
         if !GetPropW(h, wide("WinRustGlass").as_ptr()).is_null() { return false; } // glass of ours, in whatever program
         let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
         GetWindowRect(h, &mut r);
@@ -159,14 +166,15 @@ fn own_line(h: HWND, cut: bool) {
                     v
                 });
                 c.push((h as isize, before));
-                top(1);
+                // one without a frame made its own shadow this way; as round as the others' it fits the line
+                if frameless(h) { set(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32); } else { top(1); }
             });
             set(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32);
             set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
             return;
         }
         let Some((_, before)) = CUT_HAD.with_borrow_mut(|c| c.iter().position(|c| c.0 == h as isize).map(|i| c.swap_remove(i))) else { return };
-        if !chromium(h) { top(0); } // some of its programs want that row themselves
+        if !chromium(h) && !frameless(h) { top(0); } // some of its programs want that row themselves
         set(h, DWMWA_SYSTEMBACKDROP_TYPE, before);
         set(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
         if NOW.get().0 { dress(h); }
@@ -209,6 +217,9 @@ fn came(h: HWND) {
     if corners { corners::fit(h); }
 }
 
+/// When to look at the window in front again.
+const LATER: [(usize, u32); 2] = [(1, 250), (2, 1500)];
+
 thread_local! {
     static OWN: Cell<isize> = const { Cell::new(0) }; // the window that hears of the style
     static NOW: Cell<(bool, bool)> = const { Cell::new((false, false)) }; // the frames, the corners
@@ -238,15 +249,11 @@ fn listen(on: bool) {
 
 unsafe extern "system" fn event(_: HWINEVENTHOOK, e: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
     if object != OBJID_WINDOW || child != 0 { return; }
-    match e {
-        EVENT_SYSTEM_MOVESIZESTART | EVENT_SYSTEM_MOVESIZEEND => corners::held(h, e == EVENT_SYSTEM_MOVESIZESTART),
-        _ => {
-            came(h);
-            if e == EVENT_SYSTEM_FOREGROUND && NOW.get().1 {
-                lines_away();
-                unsafe { SetTimer(OWN.get() as HWND, 1, 250, None) }; // they may be later than this
-            }
-        }
+    came(h);
+    if e == EVENT_SYSTEM_FOREGROUND {
+        if NOW.get().1 { lines_away(); }
+        // they may be later than this, and a window that was just made is not done yet: some programs take their time
+        for (id, ms) in LATER { unsafe { SetTimer(OWN.get() as HWND, id, ms, None) }; }
     }
 }
 
@@ -258,7 +265,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     }
     if m == WM_TIMER {
         unsafe { KillTimer(h, wp) };
-        lines_away();
+        came(unsafe { GetForegroundWindow() });
+        if NOW.get().1 { lines_away(); }
         return 0;
     }
     if m == WM_ENDSESSION && wp != 0 {
@@ -278,6 +286,7 @@ pub fn start() {
         if own.is_null() { return; }
         OWN.set(own as isize);
         corners::clean();
+        crate::glass::when_sized((corners::before, corners::fit));
         all();
         let mut m: MSG = std::mem::zeroed();
         while crate::msg::next(&mut m) { DispatchMessageW(&m); }

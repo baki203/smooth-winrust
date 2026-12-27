@@ -3,6 +3,7 @@ use super::conflict::{Choice, compare_view, external_choice, read_only_view, rel
 use super::session::{clear_session, enabled as session_enabled, persist_session, persist_soon, schedule_save, show, stop_timer};
 use super::{ends, fill};
 use super::state::*;
+use super::strip::reveal;
 use crate::{gui::*, richedit::*};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;

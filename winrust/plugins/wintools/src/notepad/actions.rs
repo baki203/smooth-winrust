@@ -3,6 +3,7 @@ use super::print::print;
 use super::fill;
 use super::session::{enabled as session_enabled, on_session_sync, persist_session, persist_soon, schedule_save, toggle_restore_session};
 use super::state::*;
+use super::strip::{pick_tab, reveal, turn};
 use super::tabs::{WM_SHOW_ME, close_all, close_tab, new_tab, open, open_request, save, switch};
 use crate::{gui::*, richedit::*};
 use std::path::PathBuf;
@@ -157,8 +158,7 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
     match msg {
         WM_CREATE => {
             MAIN_H.set(h as isize);
-            set_kind(ctl(h, "BUTTON", "+", BS_PUSHBUTTON as u32, 0, 90), KIND_FLAT_STRIP);
-            set_kind(ctl(h, "BUTTON", "⌄", BS_PUSHBUTTON as u32, 0, LIST), KIND_FLAT_STRIP);
+            for (name, id) in [("+", 90), ("⌄", LIST), ("‹", TURN), ("›", TURN + 1)] { set_kind(ctl(h, "BUTTON", name, BS_PUSHBUTTON as u32, 0, id), KIND_FLAT_STRIP); }
             unsafe { SetPropW(h, w("wr-strip").as_ptr(), 1 as HANDLE) };
             menu(h, &[
                 (t!("Файл", "File", tw: "檔案", uk: "Файл", es: "Archivo", de: "Datei"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N", tw: "新增索引標籤\tCtrl+N", uk: "Нова вкладка\tCtrl+N", es: "Nueva pestaña\tCtrl+N", de: "Neuer Tab\tStrg+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O", tw: "開啟…\tCtrl+O", uk: "Відкрити…\tCtrl+O", es: "Abrir…\tCtrl+O", de: "Öffnen…\tStrg+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S", tw: "儲存\tCtrl+S", uk: "Зберегти\tCtrl+S", es: "Guardar\tCtrl+S", de: "Speichern\tStrg+S")), (4, t!("Сохранить как…", "Save as…", tw: "另存新檔…", uk: "Зберегти як…", es: "Guardar como…", de: "Speichern unter…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P", tw: "列印…\tCtrl+P", uk: "Друк…\tCtrl+P", es: "Imprimir…\tCtrl+P", de: "Drucken…\tStrg+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W", tw: "關閉索引標籤\tCtrl+W", uk: "Закрити вкладку\tCtrl+W", es: "Cerrar pestaña\tCtrl+W", de: "Tab schließen\tStrg+W")), (5, t!("Выход", "Exit", tw: "結束", uk: "Вихід", es: "Salir", de: "Beenden"))]),
@@ -204,6 +204,9 @@ pub(super) unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
                 schedule_save();
             } else if code == BN_CLICKED && id == 90 {
                 new_tab();
+            } else if code == BN_CLICKED && (id == TURN || id == TURN + 1) {
+                turn(id != TURN);
+                unsafe { SetFocus(edit()) };
             } else if code == BN_CLICKED && id == LIST {
                 if let Some(i) = pick_tab() { switch(i); }
             } else if code == BN_CLICKED && (MENUS..MENUS + 3).contains(&id) {

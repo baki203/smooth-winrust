@@ -28,10 +28,14 @@ mod sheet;
 mod scroll;
 mod show;
 mod unmix;
+mod around;
+pub(crate) use around::*;
 #[cfg_attr(not(feature = "glass"), allow(dead_code))] // follows the sheet
 mod grip;
 #[cfg(feature = "glass")]
 mod line;
+#[cfg_attr(not(feature = "glass"), allow(dead_code))] // as `grip`
+mod pull;
 mod back;
 use back::backdrop;
 mod title;
@@ -101,32 +105,6 @@ pub(crate) fn floats(h: HWND) -> bool {
     }
     let s = m.rcWork;
     !(r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom)
-}
-
-/// A smooth line along the edge `r` (screen pixels) of the window `h` of another program. False: Windows cannot.
-#[allow(unused_variables)]
-pub(crate) fn line_around(h: HWND, r: RECT, radius: i32, color: u32) -> bool {
-    #[cfg(feature = "glass")]
-    {
-        let done = line::around(h, r, radius, color);
-        if done { if let Some(l) = line::of(h) { grip::over(h, &r, radius, l); } } // the region takes the frame's own clear strip away
-        done
-    }
-    #[cfg(not(feature = "glass"))]
-    false
-}
-
-/// Only the strip to take the size by, for a window of another program that keeps the corners Windows gives it.
-#[allow(unused_variables)]
-pub(crate) fn grip_around(h: HWND, r: RECT, radius: i32) {
-    #[cfg(feature = "glass")]
-    grip::over(h, &r, radius, grip::right_above(h, grip::is));
-}
-
-#[allow(unused_variables)]
-pub(crate) fn line_gone(h: HWND) {
-    #[cfg(feature = "glass")]
-    { line::gone(h); grip::lift(h); }
 }
 
 /// Snapped to an edge or a corner of the screen (user32's IsWindowArranged, there since Windows 10 1903).
