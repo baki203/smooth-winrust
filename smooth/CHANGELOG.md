@@ -3,6 +3,11 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.4
+
+- Windows of other programs: no dark square left in the round corners.
+- Editor: narrower tabs, so more of them are seen.
+
 ## 0.11.3
 
 ### New
