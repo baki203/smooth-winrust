@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.7
+
+- The dialog to open and save files works like the file manager now: the newest file is on top, with date, type and size, sorted by a click on a column.
+- Its search shows hits while you type, from the subfolders too.
+- It has your pinned folders and the drives at the left.
+- It stays in front of its program. Behind it, the program seemed to hang.
+
 ## 0.11.6
 
 - Windows of other programs open without a white flash.

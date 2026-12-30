@@ -1,6 +1,6 @@
 //! rust-explorer: formatting, reading, diffing, and refreshing folder rows.
 
-use super::{auto_sizes_marker, decimal, group_by, sort_and_regroup, sort_rows};
+use super::{auto_sizes_marker, group_by, sort_and_regroup, sort_rows};
 use crate::*;
 
 /// The list is sorted by Size and folder sizes keep arriving: sort again, with the selection and the focus kept on
@@ -39,32 +39,6 @@ pub(crate) fn resort_by_size(list: HWND) -> bool {
     });
     put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
     true
-}
-
-/// Explorer's "Type" column in short form: "File folder", "TXT file", "File".
-pub(crate) fn type_text(name: &str, dir: bool) -> String {
-    if dir { return t!("Папка с файлами", "File folder", ja: "ファイル フォルダー", pt: "Pasta de arquivos", zh: "文件夹", es: "Carpeta de archivos", de: "Dateiordner", fr: "Dossier", tr: "Dosya klasörü", tw: "檔案資料夾", uk: "Тека з файлами").into(); }
-    let file = name.rsplit('\\').next().unwrap_or(name);
-    match file.rsplit_once('.') { Some((stem, e)) if !stem.is_empty() && !e.is_empty() => tf!("Файл {}", "{} file", ja: "{} ファイル", pt: "Arquivo {}", zh: "{} 文件", es: "Archivo {}", de: "{}-Datei", fr: "{} fichier", tr: "{} dosyası", tw: "{} 檔案", uk: "Файл {}", e.to_uppercase()), _ => t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into() }
-}
-
-/// Explorer shows file sizes in KB; the bigger ones read better in MB / GB.
-pub(crate) fn size_text(b: u64) -> String {
-    const MB: u64 = 1 << 20;
-    if b < MB { return format!("{} KB", b.div_ceil(1024)); }
-    decimal(if b < 1 << 30 { format!("{:.1} MB", b as f64 / MB as f64) } else { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) })
-}
-
-/// `2026-12-24 09:48`, to compare and to cut; `shown_date` writes it for the user.
-pub(crate) fn date_text(ft: u64) -> String {
-    use windows_sys::Win32::{Foundation::{FILETIME, SYSTEMTIME}, System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}};
-    if ft == 0 { return String::new(); }
-    unsafe {
-        let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
-        let (mut u, mut l): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
-        if FileTimeToSystemTime(&f, &mut u) == 0 || SystemTimeToTzSpecificLocalTime(ptr::null(), &u, &mut l) == 0 { return String::new(); }
-        format!("{:04}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute)
-    }
 }
 
 /// Rows of `dir`, folders first. Desktop mode merges the public desktop (absolute names) and hides hidden files.

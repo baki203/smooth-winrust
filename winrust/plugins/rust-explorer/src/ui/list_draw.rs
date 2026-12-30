@@ -2,46 +2,7 @@
 use super::*;
 use std::path::Path;
 use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{GetFocus}};
-use winrust_common::{lang, Lang, t, tf};
-
-/// Today's and yesterday's local date texts, the days `friendly_date_in` names. Made once for a batch of rows, so a
-/// batch converts each row's time once instead of three times.
-pub(crate) struct Days { pub(crate) today: String, pub(crate) yest: String }
-
-pub(crate) fn days_now() -> Days {
-    let now = days_ago(0);
-    Days { today: date_text(now), yest: date_text(now.saturating_sub(864_000_000_000)) } // 24 h in 100 ns ticks
-}
-
-/// The FILETIME `n` times 24 hours ago.
-pub(crate) fn days_ago(n: u64) -> u64 {
-    let mut now: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
-    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now) };
-    ((now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64).saturating_sub(n * 864_000_000_000)
-}
-
-/// "Today, 09:48" / "Yesterday, 21:50" for recent files, the plain date otherwise.
-pub(crate) fn friendly_date(ft: u64) -> String { friendly_date_in(date_text(ft), &days_now()) }
-
-/// `friendly_date` of the date text `s` (from `date_text`) against `days`.
-pub(crate) fn friendly_date_in(s: String, days: &Days) -> String {
-    let (today, yest) = (&days.today, &days.yest);
-    match s.get(..10) {
-        Some(d) if s.len() >= 16 && today.get(..10) == Some(d) => tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", es: "Hoy, {}", de: "Heute, {}", fr: "Aujourd’hui, {}", tr: "Bugün, {}", tw: "今天 {}", uk: "Сьогодні, {}", shown_time(&s)),
-        Some(d) if s.len() >= 16 && yest.get(..10) == Some(d) => tf!("Вчера, {}", "Yesterday, {}", ja: "昨日 {}", pt: "Ontem, {}", zh: "昨天 {}", es: "Ayer, {}", de: "Gestern, {}", fr: "Hier, {}", tr: "Dün, {}", tw: "昨天 {}", uk: "Учора, {}", shown_time(&s)),
-        _ => shown_date(&s),
-    }
-}
-
-/// The day of `s` (from `date_text`) alone: "Today", "Yesterday" or the date.
-pub(crate) fn friendly_day(s: String) -> String { friendly_day_in(&s, &days_now()) }
-
-pub(crate) fn friendly_day_in(s: &str, days: &Days) -> String {
-    let is = |day: &str| s.len() >= 16 && s.get(..10) == day.get(..10);
-    if is(&days.today) { t!("Сегодня", "Today", ja: "今日", pt: "Hoje", zh: "今天", es: "Hoy", de: "Heute", fr: "Aujourd’hui", tr: "Bugün", tw: "今天", ko: "오늘", uk: "Сьогодні").into() }
-    else if is(&days.yest) { t!("Вчера", "Yesterday", ja: "昨日", pt: "Ontem", zh: "昨天", es: "Ayer", de: "Gestern", fr: "Hier", tr: "Dün", tw: "昨天", ko: "어제", uk: "Учора").into() }
-    else { shown_day(s) }
-}
+use winrust_common::{lang, Lang, t};
 
 /// "3 items" with the right plural: the status line counts rows and the selection.
 pub(crate) fn items_text(k: usize) -> String {

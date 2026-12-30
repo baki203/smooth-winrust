@@ -1,6 +1,6 @@
 # WinRust file picker
 
-Open files in a WinRust Explorer window with a folder list, quick locations and filename filtering. Press Ctrl+L for the path, Ctrl+F for search, Backspace in the list to go up, F5 to refresh, Enter to open or Esc to cancel. **Windows dialog** returns to the app's own picker for multiple selection, shell locations, cloud providers or app-specific controls.
+Open files in a window like the file manager's: the newest file on top under headings such as "Today", columns to sort by, the pinned folders and the drives at the left. The search filters the folder at once and goes on through its subfolders. Press Ctrl+L for the path, Ctrl+F for search, Backspace in the list to go up, F5 to refresh, Enter to open or Esc to cancel. **Windows dialog** returns to the app's own picker for multiple selection, shell locations, cloud providers or app-specific controls.
 
 ## WinRust applications
 

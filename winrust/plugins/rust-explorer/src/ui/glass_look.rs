@@ -71,19 +71,7 @@ pub(crate) fn layout(cw: i32, n: usize, can_new: bool, drives: bool) -> Layout {
 /// The line icon of a row, and its colour; None: the file's own picture says more (programs, shortcuts).
 pub(crate) fn row_glyph(name: &str, dir: bool) -> Option<(&'static str, u32)> {
     if dir { return Some(("\u{E8B7}", variant().state[0])); }
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    let glyph = match ext.as_str() {
-        "exe" | "lnk" | "url" | "msi" | "ico" | "appref-ms" => return None,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" | "heic" | "avif" | "raw" | "psd" => "\u{EB9F}",
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "wma" | "opus" | "mid" => "\u{E8D6}",
-        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "m4v" | "mpg" | "mpeg" => "\u{E714}",
-        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "bz2" | "zst" | "cab" | "iso" => "\u{F012}",
-        "xls" | "xlsx" | "xlsm" | "csv" | "ods" | "tsv" => "\u{E9F9}",
-        "html" | "htm" | "xml" | "json" | "js" | "ts" | "css" | "rs" | "py" | "c" | "h" | "cpp" | "cs" | "java" | "go" | "sh" | "ps1" | "bat" | "cmd" | "toml" | "yml" | "yaml" => "\u{E943}",
-        "ttf" | "otf" | "woff" | "woff2" => "\u{E8D2}",
-        _ => "\u{E8A5}",
-    };
-    Some((glyph, pal().text))
+    Some((line_glyph(name)?, pal().text))
 }
 
 /// The window's own controls in the title row; the rest of it moves the window.

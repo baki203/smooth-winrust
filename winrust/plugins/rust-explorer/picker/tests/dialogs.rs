@@ -8,11 +8,13 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 unsafe extern "system" fn hook(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> usize { 0 }
 
 /// A program that saves "new" where the dialog says; also gives the file type chosen.
-unsafe fn save_as(dir: &Path, name: &str, flags: u32) -> Option<(PathBuf, u32)> {
+unsafe fn save_as(dir: &Path, name: &str, flags: u32) -> Option<(PathBuf, u32)> { unsafe { save_for(null_mut(), dir, name, flags) } }
+
+unsafe fn save_for(owner: HWND, dir: &Path, name: &str, flags: u32) -> Option<(PathBuf, u32)> {
     let (dir, filter, mut file) = (wide(dir.to_str().unwrap()), wide("Text (*.txt)\0*.txt\0Bilder (*.png)\0*.png\0"), vec![0u16; 1024]);
     file[..name.len()].copy_from_slice(&wide(name)[..name.len()]);
     let mut o = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32, lpstrFilter: filter.as_ptr(), nFilterIndex: 1, lpstrFile: file.as_mut_ptr(), nMaxFile: 1024,
+        lStructSize: size_of::<OPENFILENAMEW>() as u32, hwndOwner: owner, lpstrFilter: filter.as_ptr(), nFilterIndex: 1, lpstrFile: file.as_mut_ptr(), nMaxFile: 1024,
         lpstrInitialDir: dir.as_ptr(), lpstrDefExt: w!("txt"), Flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | flags,
         lpfnHook: if flags & OFN_ENABLEHOOK != 0 { Some(hook) } else { None }, ..Default::default()
     };
@@ -111,6 +113,28 @@ fn saves_through_ours_and_never_replaces_unasked() {
             t.join().unwrap();
             assert_eq!(fs::read_to_string(&old).unwrap(), "new", "{i}");
         }
+        // a window put before our dialog must not bury it: its program takes no input meanwhile and would seem to hang
+        let owner = CreateWindowExW(0, w!("STATIC"), w!("WinRustDialogOwner"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 1600, 900, null_mut(), null_mut(), null_mut(), null());
+        let t = drive(|| {
+            let (h, owner) = (ours(), FindWindowW(w!("STATIC"), w!("WinRustDialogOwner")));
+            let soon = |what: &str, f: &dyn Fn() -> bool| {
+                let start = Instant::now();
+                while !f() { assert!(start.elapsed().as_secs() < 3, "{what}"); thread::sleep(Duration::from_millis(20)); }
+            };
+            let before = || { let mut at = h; while !at.is_null() && at != owner { at = GetWindow(at, GW_HWNDNEXT); } at == owner };
+            assert!(!owner.is_null());
+            soon("before its owner", &before);
+            SetWindowPos(owner, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            soon("before its owner again", &before);
+            ShowWindowAsync(owner, SW_MINIMIZE);
+            soon("gone with its owner", &|| IsWindowVisible(h) == 0);
+            ShowWindowAsync(owner, SW_RESTORE);
+            soon("back with its owner", &|| IsWindowVisible(h) != 0 && before());
+            press(h, IDCANCEL);
+        });
+        assert_eq!(save_for(owner, &root, "davor.txt", 0), None);
+        t.join().unwrap();
+        DestroyWindow(owner);
         PostMessageW(FindWindowW(w!("WinRustDialogs"), null()), WM_CLOSE, 0, 0);
         assert_eq!(WaitForSingleObject(p.hProcess, 5000), WAIT_OBJECT_0, "ends when it is told to");
         CloseHandle(p.hThread);

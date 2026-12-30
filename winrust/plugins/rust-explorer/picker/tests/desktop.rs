@@ -26,6 +26,9 @@ fn native_open() {
     for i in 1..=n { fs::write(root.join(format!("File {i:02}.{ext}")),b"sample").unwrap(); }
     let target=root.join(format!("File 02.{ext}"));
     fs::write(root.join("not-a-match.bin"),b"sample").unwrap();
+    // the newest file, so the first of the list
+    thread::sleep(Duration::from_millis(30));
+    fs::write(&target,b"sample").unwrap();
     unsafe {
         let name:Vec<u16>=format!("PickerTest{}\0",std::process::id()).encode_utf16().collect();
         let desk=CreateDesktopW(name.as_ptr(),null(),null(),0,GENERIC_ALL,null());
@@ -59,7 +62,7 @@ fn native_open() {
                     0=>{PostMessageW(h,WM_COMMAND,IDCANCEL as _,0);}
                     1=>{PostMessageW(h,WM_COMMAND,1007,0);}
                     2=>{
-                        SendMessageW(rows,LB_SETCURSEL,1,0);
+                        SendMessageW(rows,LB_SETCURSEL,0,0);
                         PostMessageW(h,WM_COMMAND,1003|((LBN_DBLCLK as usize)<<16),rows as _);
                     }
                     _=>{

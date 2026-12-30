@@ -5,6 +5,7 @@ pub(super) use load::fill_icon_groups;
 #[cfg(test)]
 pub(super) use rows::rows_of;
 
+mod calendar;
 mod folder_path;
 mod group;
 mod load;
@@ -12,22 +13,26 @@ mod local_form;
 mod reader;
 mod rows;
 mod select;
+mod texts;
 
 use super::*;
 pub(super) use group::{
-    bucket, bucket_refresh, group_titles, insert_headers, number_types, sort_and_regroup, toggle_collapse,
+    group_titles, insert_headers, number_types, sort_and_regroup, toggle_collapse,
     toggle_icon_group,
 };
 #[cfg(test)]
-pub(super) use group::{bucket_of_day, BCTX, BucketCtx};
-pub(crate) use local_form::{decimal, sample_dates, shown_date, shown_day, shown_time};
+pub(super) use calendar::{bucket_of_day, BCTX, BucketCtx};
+pub(super) use calendar::{bucket, bucket_refresh};
+pub(crate) use local_form::{sample_dates, shown_date, shown_day};
 pub(super) use load::{icon_groups_changed, load, sync_group_state};
 pub(super) use reader::{Answer, answered, go, refresh_if_changed, reopen};
 pub(super) use rows::{
-    calc_dir_folder_sizes, changed_at, date_text, desk_rows_changed, folder_names_for,
-    maybe_auto_calc_folder_sizes, resort_by_size, size_text,
-    type_text,
+    calc_dir_folder_sizes, changed_at, desk_rows_changed, folder_names_for,
+    maybe_auto_calc_folder_sizes, resort_by_size,
 };
+#[cfg(test)]
+pub(crate) use texts::{Days, friendly_day_in};
+pub(crate) use texts::{date_text, days_ago, days_now, friendly_date, friendly_date_in, friendly_day, line_glyph, size_text, type_text};
 pub(super) use select::{apply_selection, list_view, reload, select_paths, selected, set_selection};
 pub(crate) use select::small_columns;
 pub(super) use winrust_common::files::name_key;

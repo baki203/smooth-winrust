@@ -1,14 +1,25 @@
-//! Enumeration runs off the dialog thread. The list asks only for rows it paints.
-use std::{fs, io, os::windows::fs::MetadataExt, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicUsize, Ordering::Relaxed}, mpsc}};
-use windows_sys::Win32::{Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM}, UI::{Shell::StrCmpLogicalW, WindowsAndMessaging::PostMessageW}};
+//! Reading a folder and searching below it, off the dialog thread.
+use std::{collections::VecDeque, fs, io, os::windows::fs::MetadataExt, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicUsize, Ordering::Relaxed}, mpsc}, time::{Duration, Instant}};
+use windows_sys::Win32::{Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM}, UI::WindowsAndMessaging::PostMessageW};
 
 use super::Mode;
 
+/// As many hits as a search brings at most: more of them need a better word, not a longer list.
+const MOST: usize = 5000;
+
+#[derive(Clone, Debug)]
 pub struct Row {
+    /// Below the folder of the dialog: with its subfolders for a hit of the search.
     pub name: String,
     pub dir: bool,
     pub size: u64,
-    wide: Vec<u16>,
+    /// Last change, as FILETIME.
+    pub time: u64,
+}
+
+impl Row {
+    pub fn file(&self) -> &str { self.name.rsplit('\\').next().unwrap_or(&self.name) }
+    pub fn folder(&self) -> &str { self.name.rsplit_once('\\').map_or("", |p| p.0) }
 }
 
 pub fn filters(input: &str) -> Vec<(&str, &str)> {
@@ -30,83 +41,132 @@ pub fn matches(name: &str, spec: &str) -> bool {
     })
 }
 
+/// The words of a search, each of which a name has to contain.
+pub fn words(query: &str) -> Vec<String> { query.to_lowercase().split_whitespace().map(Into::into).collect() }
+
+pub fn has(file: &str, words: &[String]) -> bool {
+    let file = file.to_lowercase();
+    words.iter().all(|w| file.contains(w))
+}
+
+/// The row of `entry` in the subfolder `below`, and whether it only points elsewhere. None: hidden, or it cannot be told.
+fn row(entry: &fs::DirEntry, below: &str) -> Option<(Row, bool)> {
+    let m = entry.metadata().ok()?;
+    let bits = m.file_attributes();
+    if bits & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 { return None; }
+    let name = entry.file_name().into_string().ok()?;
+    let name = if below.is_empty() { name } else { format!("{below}\\{name}") };
+    Some((Row { name, dir: bits & 16 != 0, size: m.len(), time: m.last_write_time() }, bits & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+}
+
 fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
     let mut rows = Vec::new();
     for entry in fs::read_dir(path)? {
         if stale() { return Err(io::ErrorKind::Interrupted.into()); }
-        let entry = entry?;
-        let Ok(m) = entry.metadata() else { continue };
-        if m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 { continue; }
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        let wide = name.encode_utf16().chain(Some(0)).collect();
-        rows.push(Row { name, wide, dir: m.file_attributes() & 16 != 0, size: m.len() });
+        rows.extend(row(&entry?, "").map(|r| r.0));
     }
-    rows.sort_unstable_by(|a,b| b.dir.cmp(&a.dir).then_with(|| unsafe { StrCmpLogicalW(a.wide.as_ptr(), b.wide.as_ptr()) }.cmp(&0)));
     Ok(rows)
+}
+
+/// What lies in the subfolders of `path` and has all `words` in its name, the nearest folders first. `send` gets it in
+/// portions, the last one with `true`. The rows of `path` itself are there already and stay out.
+fn find(path: &Path, words: &[String], stale: &dyn Fn() -> bool, mut send: impl FnMut(Vec<Row>, bool)) {
+    let mut todo = VecDeque::from([String::new()]);
+    let (mut found, mut total, mut since) = (Vec::new(), 0, Instant::now());
+    'all: while let Some(below) = todo.pop_front() {
+        let Ok(entries) = fs::read_dir(path.join(&below)) else { continue };
+        for entry in entries.flatten() {
+            if stale() { return; }
+            let Some((row, link)) = row(&entry, &below) else { continue };
+            if row.dir && !link { todo.push_back(row.name.clone()); }
+            if below.is_empty() || !has(row.file(), words) { continue; }
+            found.push(row);
+            total += 1;
+            if total == MOST { break 'all; }
+        }
+        if !found.is_empty() && since.elapsed() > Duration::from_millis(200) {
+            send(std::mem::take(&mut found), false);
+            since = Instant::now();
+        }
+    }
+    send(found, true);
 }
 
 pub enum Result {
     Folder(PathBuf, Vec<Row>),
     File(PathBuf),
     Replace(PathBuf, PathBuf), // the file to save and the one it would replace
+    /// More hits of the search; `true`: that was the last of them.
+    Found(Vec<Row>, bool),
     Failed,
 }
 
+enum Job { Go(PathBuf, Option<Mode>), Find(PathBuf, Vec<String>) }
+
 pub struct Reader {
     generation: Arc<AtomicUsize>,
-    send: mpsc::Sender<(usize, PathBuf, Option<Mode>)>,
+    send: mpsc::Sender<(usize, Job)>,
     receive: mpsc::Receiver<(usize, Result)>,
 }
 
 impl Reader {
     pub fn new(window: isize, masks: Vec<String>) -> io::Result<Self> {
-        let (send, rx) = mpsc::channel::<(usize, PathBuf, Option<Mode>)>();
+        let (send, rx) = mpsc::channel::<(usize, Job)>();
         let (tx, receive) = mpsc::channel();
         let generation = Arc::new(AtomicUsize::new(0));
         let current = generation.clone();
         std::thread::Builder::new().spawn(move || {
-            while let Ok((id, path, accept)) = rx.recv() {
+            while let Ok((id, job)) = rx.recv() {
                 let stale = || current.load(Relaxed) != id;
                 if stale() { continue; }
-                let done = match accept {
-                    Some(Mode::Open) => path.is_file(),
-                    Some(Mode::Folder) => path.is_dir(),
-                    Some(Mode::Save) => !path.is_dir() && path.is_absolute() && path.parent().is_some_and(Path::is_dir),
-                    None => false,
+                let tell = |result| {
+                    if !stale() && tx.send((id, result)).is_ok() { unsafe { PostMessageW(window as _, super::READY, 0, 0); } }
                 };
-                let old = if done && accept == Some(Mode::Save) { super::names::victim(&path, &masks) } else { None };
-                let result = if let Some(old) = old {
-                    Result::Replace(path, old)
-                } else if done {
-                    Result::File(path)
-                } else {
-                    match scan(&path, stale) {
-                        Ok(rows) => Result::Folder(path, rows),
-                        Err(_) => Result::Failed,
-                    }
-                };
-                if !stale() {
-                    if tx.send((id, result)).is_err() { break; }
-                    unsafe { PostMessageW(window as _, super::READY, 0, 0); }
+                match job {
+                    Job::Go(path, accept) => tell(go(path, accept, &masks, stale)),
+                    Job::Find(path, words) => find(&path, &words, &stale, |rows, last| tell(Result::Found(rows, last))),
                 }
             }
         })?;
         Ok(Self { generation, send, receive })
     }
 
-    /// Reads the folder `path`; with `accept`, a path that answers the dialog comes back as the answer instead.
-    pub fn request(&self, path: PathBuf, accept: Option<Mode>) -> bool {
+    fn ask(&self, job: Job) -> bool {
         let id = self.generation.fetch_add(1, Relaxed)+1;
-        self.send.send((id, path, accept)).is_ok()
+        self.send.send((id, job)).is_ok()
     }
+
+    /// Reads the folder `path`; with `accept`, a path that answers the dialog comes back as the answer instead.
+    pub fn request(&self, path: PathBuf, accept: Option<Mode>) -> bool { self.ask(Job::Go(path, accept)) }
+
+    /// Searches the subfolders of `path`. Like a request it ends whatever was going on.
+    pub fn find(&self, path: PathBuf, words: Vec<String>) -> bool { self.ask(Job::Find(path, words)) }
+
+    pub fn stop(&self) { self.generation.fetch_add(1, Relaxed); }
 
     pub fn next(&self) -> Option<Result> {
         self.receive.try_iter().find_map(|(id, r)| (id == self.generation.load(Relaxed)).then_some(r))
     }
 }
 
+fn go(path: PathBuf, accept: Option<Mode>, masks: &[String], stale: impl Fn() -> bool) -> Result {
+    let done = match accept {
+        Some(Mode::Open) => path.is_file(),
+        Some(Mode::Folder) => path.is_dir(),
+        Some(Mode::Save) => !path.is_dir() && path.is_absolute() && path.parent().is_some_and(Path::is_dir),
+        None => false,
+    };
+    let old = if done && accept == Some(Mode::Save) { super::names::victim(&path, masks) } else { None };
+    if let Some(old) = old { return Result::Replace(path, old); }
+    if done { return Result::File(path); }
+    match scan(&path, stale) {
+        Ok(rows) => Result::Folder(path, rows),
+        Err(_) => Result::Failed,
+    }
+}
+
 impl Drop for Reader {
-    fn drop(&mut self) { self.generation.fetch_add(1, Relaxed); }
+    fn drop(&mut self) { self.stop(); }
 }
 
 #[cfg(test)]
@@ -128,11 +188,28 @@ mod tests {
         let r = Reader::new(0, vec![]).unwrap();
         for _ in 0..64 { assert!(r.request(std::env::temp_dir(), None)); }
         assert!(r.request(PathBuf::new(), None));
-        let deadline = std::time::Instant::now()+std::time::Duration::from_secs(5);
+        let deadline = Instant::now()+Duration::from_secs(5);
         loop {
             if let Some(item) = r.next() { assert!(matches!(item, Result::Failed)); return; }
-            assert!(std::time::Instant::now()<deadline);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            assert!(Instant::now()<deadline);
+            std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn a_search_finds_every_word_in_subfolders_and_nothing_twice() {
+        let d = std::env::temp_dir().join(format!("winrust-find-{}", std::process::id()));
+        fs::create_dir_all(d.join("a").join("tief")).unwrap();
+        for f in ["Rechnung Mai.pdf", r"a\RECHNUNG Juni.pdf", r"a\tief\rechnung mai alt.pdf", r"a\Brief.pdf"] { fs::write(d.join(f), "x").unwrap(); }
+        let run = |q: &str, stale: bool| {
+            let (mut all, mut ends) = (vec![], 0);
+            find(&d, &words(q), &|| stale, |rows, last| { all.extend(rows); ends += last as i32; });
+            (all.iter().map(|r: &Row| r.name.clone()).collect::<Vec<_>>(), ends)
+        };
+        assert_eq!(run("rechnung", false), (vec![r"a\RECHNUNG Juni.pdf".into(), r"a\tief\rechnung mai alt.pdf".into()], 1), "the folder's own file is in the list already");
+        assert_eq!(run(" Mai  rech ", false).0, [r"a\tief\rechnung mai alt.pdf"]);
+        assert_eq!(run("gibt es nicht", false), (vec![], 1), "an empty search ends as well");
+        assert_eq!(run("rechnung", true), (vec![], 0), "a new search ends the old one");
+        fs::remove_dir_all(d).unwrap();
     }
 }

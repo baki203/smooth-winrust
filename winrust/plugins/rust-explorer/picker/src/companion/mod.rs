@@ -13,6 +13,37 @@ mod veil;
 
 pub(crate) unsafe fn hide(h: HWND) -> bool { unsafe { veil::hide(h) } }
 
+/// Keeps our dialog `h` right in front of `owner`, the window its program disabled for it: Windows does that for its own
+/// dialogs only. Behind that window it was not to be found, and the program seemed to hang (30.12.2026). With a
+/// minimized program it goes away too.
+pub(crate) unsafe fn stay_before(h: HWND, owner: HWND) {
+    unsafe {
+        if owner.is_null() || IsWindow(owner) == 0 { return; }
+        let gone = IsIconic(owner) != 0 || IsWindowVisible(owner) == 0;
+        if gone != (IsWindowVisible(h) == 0) { ShowWindow(h, if gone { SW_HIDE } else { SW_SHOWNOACTIVATE }); }
+        if gone || !behind(h, owner) { return; }
+        const STILL: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let above = GetWindow(owner, GW_HWNDPREV);
+        // after a window that is always on top ours would be one as well
+        if !above.is_null() && GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 { SetWindowPos(h, above, 0, 0, 0, 0, STILL); }
+        if behind(h, owner) {
+            // not refused to a program in the background, unlike HWND_TOP
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, STILL);
+            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, STILL);
+        }
+    }
+}
+
+/// Whether `h` is somewhere below `owner`.
+unsafe fn behind(h: HWND, owner: HWND) -> bool {
+    let mut at = owner;
+    while !at.is_null() {
+        at = unsafe { GetWindow(at, GW_HWNDNEXT) };
+        if at == h { return true; }
+    }
+    false
+}
+
 unsafe fn class(h: HWND) -> String {
     let mut b = [0; 64];
     let n = unsafe { GetClassNameW(h, b.as_mut_ptr(), 64) };

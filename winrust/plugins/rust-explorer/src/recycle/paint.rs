@@ -258,7 +258,7 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             SelectObject(dc, f_small as _);
             let dim = if sel { mix(pal.dim, pal.text, 0.45) } else { pal.dim };
             crate::ui::text(dc, &from, rc(x[1] + crate::ui::sc(10), r.top, x[2] - crate::ui::sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            crate::ui::text(dc, &crate::ui::friendly_date(deleted), rc(x[2] + crate::ui::sc(10), r.top, x[3] - crate::ui::sc(8), r.bottom), dim, DT_LEFT);
+            crate::ui::text(dc, &crate::friendly_date(deleted), rc(x[2] + crate::ui::sc(10), r.top, x[3] - crate::ui::sc(8), r.bottom), dim, DT_LEFT);
             crate::ui::text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - crate::ui::sc(14), r.bottom), dim, DT_RIGHT);
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize

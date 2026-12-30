@@ -3,6 +3,10 @@
 use super::*;
 use winrust_common::tf;
 
+/// The dialog's timers: a look at the host's own dialog, and the search in the subfolders.
+const WATCH: usize=1;
+const FIND: usize=2;
+
 pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
     let (host,types)=(ask.host,&ask.types);
     let Ok(reader)=listing::Reader::new(h as isize,types.iter().map(|t|t.1.clone()).collect()) else { return Choice::Windows };
@@ -15,6 +19,8 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
         if path.as_os_str().is_empty() { return false; }
         set(STATUS,t!("Загрузка…","Loading…",ja:"読み込み中…",pt:"Carregando…",zh:"加载中…", es: "Cargando…", de: "Wird geladen…",tw:"載入中…", uk: "Завантаження…"));
         EnableWindow(control(LIST),0);
+        v.busy.set(true);
+        KillTimer(h,FIND);
         reader.request(path,accept)
     };
     let mut history=Vec::<PathBuf>::new();
@@ -29,12 +35,12 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
         layout(h,v);
         SetFocus(control(if on { NEWNAME } else { LIST }));
     };
-    if !load(ask.folder.clone().unwrap_or_else(home),None) { return Choice::Windows; }
+    if !load(ask.folder.clone().unwrap_or_else(places::home),None) { return Choice::Windows; }
     winrust_common::glass::appear(h,SW_SHOWNORMAL);
     if host.is_null() { SetForegroundWindow(h); } else {
         winrust_common::fg::force(h);
         // the host's dialog goes only now: hidden while it was in front, Windows would bring another program there
-        if !companion::hide(host) || SetTimer(h,1,200,None)==0 { return Choice::Windows; }
+        if !companion::hide(host) || SetTimer(h,WATCH,200,None)==0 { return Choice::Windows; }
     }
     SetFocus(control(NAME));
     // the name is ready to be typed over, its ending stays
@@ -49,25 +55,36 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
         }
         if m.hwnd==h && m.message==READY {
             let Some(answer)=reader.next() else { continue };
+            if let listing::Result::Found(more,last)=answer {
+                v.rows.borrow_mut().extend(more);
+                v.busy.set(!last);
+                refresh(h,v,types,true);
+                continue;
+            }
             EnableWindow(control(LIST),1);
+            v.busy.set(false);
             match answer {
+                listing::Result::Found(..)=>{} // above
                 listing::Result::File(p)=>return Choice::File(p),
                 listing::Result::Replace(p,old)=>{
                     if replace(h,&old) { return Choice::Replace(p); }
                     set(LOCATION,&current.to_string_lossy());
-                    refresh(h,v,types);
+                    refresh(h,v,types,true);
                     SetFocus(control(NAME));
                 }
                 listing::Result::Folder(p,rows)=>{
                     let first=current.as_os_str().is_empty(); // the name the program gave stays
+                    let again=current==p; // read anew: the search goes on
                     if back { history.pop(); }
                     else if !current.as_os_str().is_empty() && current!=p { history.push(current); }
                     current=p;
                     set(LOCATION,&current.to_string_lossy());
                     if v.mode==Mode::Save && typed { set(NAME,&ask.name); } else if v.mode!=Mode::Save && !first { set(NAME,""); }
-                    if GetWindowTextLengthW(control(QUERY))>0 { set(QUERY,""); }
+                    v.own.set(rows.len());
                     *v.rows.borrow_mut()=rows;
-                    refresh(h,v,types);
+                    if GetWindowTextLengthW(control(QUERY))>0 { if again { SetTimer(h,FIND,1,None); } else { set(QUERY,""); } }
+                    refresh(h,v,types,false);
+                    mark(h,v,&current);
                     EnableWindow(control(BACK),!history.is_empty() as _);
                 }
                 listing::Result::Failed=>{
@@ -88,12 +105,14 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
             let on_list=m.hwnd==control(LIST);
             match m.wParam as u16 {
                 VK_ESCAPE if m.hwnd==control(NEWNAME)=>{ naming(false);continue; }
+                VK_ESCAPE if m.hwnd==control(QUERY) && GetWindowTextLengthW(m.hwnd)>0=>{ set(QUERY,"");continue; }
                 VK_ESCAPE=>Some((IDCANCEL,0)),
+                VK_RETURN | VK_DOWN if m.hwnd==control(QUERY)=>{ list::enter(control(LIST),v);continue; }
                 VK_RETURN if m.lParam & (1<<30)!=0=>continue,
                 VK_RETURN if m.hwnd==control(LOCATION)=>Some((LOCATION,0)),
                 VK_RETURN if m.hwnd==control(NEWNAME)=>Some((NEWNAME,0)),
-                VK_RETURN if on_list=>Some((LIST,LBN_DBLCLK)),
-                VK_RETURN if matches!(GetDlgCtrlID(m.hwnd),BACK|UP|NEW|NATIVE|IDCANCEL|1010..=1014)=>Some((GetDlgCtrlID(m.hwnd),0)),
+                VK_RETURN if on_list=>Some(if list::chosen(v).len()>1 { (IDOK,0) } else { (LIST,LBN_DBLCLK) }),
+                VK_RETURN if matches!(GetDlgCtrlID(m.hwnd),BACK|UP|NEW|NATIVE|IDCANCEL|PLACE..)=>Some((GetDlgCtrlID(m.hwnd),0)),
                 VK_RETURN=>Some((IDOK,0)),
                 _=>match picker_shortcut(&winrust_common::shortcuts::snapshot(), vk, mods, on_list) {
                     Some(PickerKey::Up)=>Some((UP,0)),
@@ -110,12 +129,24 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
             let path=match id {
                 IDCANCEL=>return Choice::Cancel,
                 NATIVE=>return Choice::Windows,
-                QUERY if event==EN_CHANGE => { refresh(h,v,types);continue; }
+                QUERY if event==EN_CHANGE => {
+                    // the rows here at once, what is in the subfolders a moment after the last key
+                    v.rows.borrow_mut().truncate(v.own.get());
+                    let words=GetWindowTextLengthW(control(QUERY))>0;
+                    if IsWindowEnabled(control(LIST))!=0 {
+                        reader.stop();
+                        v.busy.set(words);
+                        if words { SetTimer(h,FIND,250,None); } else { KillTimer(h,FIND); }
+                    }
+                    refresh(h,v,types,false);
+                    continue;
+                }
+                LIST if event==list::SORTED => { refresh(h,v,types,true);continue; }
                 TYPES if event==CBN_SELCHANGE => {
                     let now=SendMessageW(control(TYPES),CB_GETCURSEL,0,0).max(0) as usize;
                     if v.mode==Mode::Save { set(NAME,&names::switch(&text(control(NAME)),mask_of(mask),mask_of(now))); }
                     mask=now;
-                    refresh(h,v,types);
+                    refresh(h,v,types,false);
                     continue;
                 }
                 NEW=>{
@@ -142,11 +173,10 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
                     Some((path,None))
                 }
                 LIST if event==LBN_SELCHANGE || event==LBN_DBLCLK=>{
-                    let idx=SendMessageW(control(LIST),LB_GETCURSEL,0,0) as usize;
-                    let Some(&i)=v.visible.borrow().get(idx) else { continue };
+                    let Some(i)=list::current(v) else { continue };
                     let (name,dir)={ let rows=v.rows.borrow();(rows[i].name.clone(),rows[i].dir) };
                     if event==LBN_SELCHANGE {
-                        let files=if v.many { selected(control(LIST),v) } else { Vec::new() };
+                        let files=if v.many { selected(v) } else { Vec::new() };
                         if files.len()>1 { set(NAME,&names::join(&files)); } else if !dir || v.mode!=Mode::Save { set(NAME,&name); }
                         continue;
                     }
@@ -155,7 +185,7 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
                 }
                 BACK=>history.last().cloned().map(|p|(p,None)),
                 UP=>current.parent().map(|p|(p.to_owned(),None)),
-                1010..=1014=>Some((place(id-PLACE),None)),
+                PLACE.. =>v.places.get((id-PLACE) as usize).map(|p|(p.path.clone(),None)),
                 LOCATION|IDOK if event==0=>{
                     let value=text(control(if id==IDOK { NAME }else{ LOCATION }));
                     // while the next folder is on its way the name would still go to the last one
@@ -180,13 +210,22 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
                 if !load(path,accept) { return Choice::Windows; }
             }
         } else {
-            if m.message==WM_TIMER && m.hwnd==h && !host.is_null() {
+            if m.message==WM_TIMER && m.hwnd==h && m.wParam==FIND {
+                KillTimer(h,FIND);
+                let words=listing::words(&text(control(QUERY)));
+                if words.is_empty() { v.busy.set(false);refresh(h,v,types,true); } else { v.busy.set(true);reader.find(current.clone(),words); }
+                continue;
+            }
+            // the mouse's own key for back
+            if m.message==WM_XBUTTONUP && (m.wParam>>16) as u16==XBUTTON1 { PostMessageW(h,ACTION,BACK as _,0);continue; }
+            if m.message==WM_TIMER && m.hwnd==h && m.wParam==WATCH && !host.is_null() {
                 // some hosts show their dialog once more on the first idle cycle; it is transparent, but would take clicks
                 if IsWindowVisible(host)!=0 { waits+=1; }
                 if IsWindow(host)==0 || waits>10 || IsWindowVisible(host)!=0 && !companion::hide(host) { return Choice::Windows; }
                 // the window behind the dialog takes no input: whoever goes there wants the dialog
-                let front=GetForegroundWindow();
-                if !front.is_null() && front==GetWindow(host,GW_OWNER) { winrust_common::fg::force(h); }
+                let (front,owner)=(GetForegroundWindow(),GetWindow(host,GW_OWNER));
+                companion::stay_before(h,owner);
+                if !front.is_null() && front==owner { winrust_common::fg::force(h); }
                 continue;
             }
             if IsDialogMessageW(h,&m)==0 { TranslateMessage(&m);DispatchMessageW(&m); }
@@ -196,11 +235,9 @@ pub(super) unsafe fn run(h: HWND,v: &View,ask: &Ask) -> Choice {
 }
 
 /// The files among the selected rows.
-unsafe fn selected(list: HWND,v: &View) -> Vec<String> {
-    let mut at=vec![0i32;SendMessageW(list,LB_GETSELCOUNT,0,0).max(0) as usize];
-    let n=SendMessageW(list,LB_GETSELITEMS,at.len(),at.as_mut_ptr() as _).max(0) as usize;
-    let (visible,rows)=(v.visible.borrow(),v.rows.borrow());
-    at[..n].iter().filter_map(|&i|visible.get(i as usize)).map(|&i|&rows[i]).filter(|r|!r.dir).map(|r|r.name.clone()).collect()
+fn selected(v: &View) -> Vec<String> {
+    let rows=v.rows.borrow();
+    list::chosen(v).into_iter().map(|i|&rows[i]).filter(|r|!r.dir).map(|r|r.name.clone()).collect()
 }
 
 /// The question before `old` is replaced; "No" has the keyboard.

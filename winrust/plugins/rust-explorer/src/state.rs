@@ -137,6 +137,7 @@ pub(crate) fn row(name: String, m: Option<&fs::Metadata>) -> Row {
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
 
+#[cfg(test)]
 pub(crate) const DAY: i64 = 864_000_000_000; // FILETIME ticks per day
 
 

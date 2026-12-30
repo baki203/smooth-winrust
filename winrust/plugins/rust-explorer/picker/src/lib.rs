@@ -4,11 +4,25 @@
 pub mod companion;
 mod listing;
 mod names;
+mod order;
 mod paint;
+mod places;
 mod glass;
+mod list;
+mod list_paint;
 mod run;
+// what the lists of the file manager say, so that both say the same
+#[path = "../../src/listing/calendar.rs"]
+#[allow(dead_code)]
+mod calendar;
+#[path = "../../src/listing/local_form.rs"]
+#[allow(dead_code)]
+mod local_form;
+#[path = "../../src/listing/texts.rs"]
+#[allow(dead_code)]
+mod texts;
 
-use std::{cell::RefCell, path::{Path, PathBuf}, ptr::{null, null_mut}};
+use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::*, Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
     System::LibraryLoader::GetModuleHandleW,
@@ -28,8 +42,8 @@ pub(crate) const STATUS: i32 = 1006;
 pub(crate) const NATIVE: i32 = 1007;
 pub(crate) const BACK: i32 = 1008;
 pub(crate) const NEW: i32 = 1009;
-pub(crate) const PLACE: i32 = 1010;
 pub(crate) const NEWNAME: i32 = 1020; // the field for the name of a new folder, there while one is made
+pub(crate) const PLACE: i32 = 1100; // the places from here on
 pub(crate) const CLASS: &str = "WinRust.OpenPicker";
 
 pub(crate) fn w(text: &str) -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() }
@@ -68,8 +82,19 @@ pub(crate) struct View {
     pub(crate) font: HFONT,
     pub(crate) glyphs: HFONT,
     pub(crate) surface: HBRUSH,
+    /// The folder's own rows, and after them (from `own` on) what the search found below it.
     pub(crate) rows: RefCell<Vec<listing::Row>>,
-    pub(crate) visible: RefCell<Vec<usize>>,
+    pub(crate) own: Cell<usize>,
+    pub(crate) sort: Cell<(order::Col, bool)>,
+    pub(crate) list: list::State,
+    /// Something is typed in the search field.
+    pub(crate) finding: Cell<bool>,
+    /// A folder is being read, or the search goes on.
+    pub(crate) busy: Cell<bool>,
+    pub(crate) places: Vec<places::Place>,
+    /// The place the dialog is at, and how many are scrolled away.
+    pub(crate) place: Cell<Option<usize>>,
+    pub(crate) first: Cell<i32>,
 }
 
 impl View {
@@ -147,7 +172,7 @@ pub(crate) fn show(owner: HWND, ask: &Ask) -> (Choice, usize) {
         if GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST), &mut area)==0 { return WINDOWS; }
         let r=area.rcWork;
         let dpi=owner_dpi(owner);
-        let (wide,high)=if winrust_common::style::frosted() {(960,640)} else {(860,570)};
+        let (wide,high)=if winrust_common::style::frosted() {(1040,720)} else {(920,620)};
         let width=(wide*dpi/96).min(r.right-r.left);
         let height=(high*dpi/96).min(r.bottom-r.top);
         // Cross-process ownership attaches the input queues. Keep the host free
@@ -159,7 +184,8 @@ pub(crate) fn show(owner: HWND, ask: &Ask) -> (Choice, usize) {
             WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN,(r.left+r.right-width)/2,(r.top+r.bottom-height)/2,width,height,parent,null_mut(),instance,null());
         if h.is_null() { return WINDOWS; }
         let font=|face:&str| CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0,w(face).as_ptr());
-        let view=View { mode:ask.mode,many:external && ask.mode==Mode::Open,dpi,font:font(ui_face()),glyphs:font(icon_face()),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),visible:RefCell::default() };
+        let view=View { mode:ask.mode,many:external && ask.mode==Mode::Open,dpi,font:font(ui_face()),glyphs:font(icon_face()),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),own:Cell::new(0),sort:Cell::new((order::Col::Time,false)),
+            list:Default::default(),finding:Cell::new(false),busy:Cell::new(true),places:places::all(),place:Cell::new(None),first:Cell::new(0) };
         let dark=(!style().light()) as i32;
         DwmSetWindowAttribute(h,20,&dark as *const _ as _,4);
         SetWindowLongPtrW(h,GWLP_USERDATA,&view as *const _ as _);
