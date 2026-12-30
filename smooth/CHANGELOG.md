@@ -3,6 +3,10 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.8
+
+- The search in the dialog to open files goes through very large folders several times faster.
+
 ## 0.11.7
 
 - The dialog to open and save files works like the file manager now: the newest file is on top, with date, type and size, sorted by a click on a column.

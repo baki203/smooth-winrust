@@ -68,21 +68,48 @@ fn scan(path: &Path, stale: impl Fn() -> bool) -> io::Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// The hits in the subfolder `below`, and the folders in it. Those of `path` itself are in the list already.
+fn look(path: &Path, below: &str, words: &[String], stale: &(dyn Fn() -> bool + Sync)) -> (Vec<Row>, Vec<String>) {
+    let (mut hits, mut folders) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir(path.join(below)).into_iter().flatten().flatten() {
+        if stale() { break; }
+        let Some((row, link)) = row(&entry, below) else { continue };
+        if row.dir && !link { folders.push(row.name.clone()); }
+        if !below.is_empty() && has(row.file(), words) { hits.push(row); }
+    }
+    (hits, folders)
+}
+
 /// What lies in the subfolders of `path` and has all `words` in its name, the nearest folders first. `send` gets it in
-/// portions, the last one with `true`. The rows of `path` itself are there already and stay out.
-fn find(path: &Path, words: &[String], stale: &dyn Fn() -> bool, mut send: impl FnMut(Vec<Row>, bool)) {
+/// portions, the last one with `true`. Several folders are read at once: a tree can have a hundred thousand of them.
+fn find(path: &Path, words: &[String], stale: &(dyn Fn() -> bool + Sync), mut send: impl FnMut(Vec<Row>, bool)) {
+    let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
     let mut todo = VecDeque::from([String::new()]);
     let (mut found, mut total, mut since) = (Vec::new(), 0, Instant::now());
-    'all: while let Some(below) = todo.pop_front() {
-        let Ok(entries) = fs::read_dir(path.join(&below)) else { continue };
-        for entry in entries.flatten() {
-            if stale() { return; }
-            let Some((row, link)) = row(&entry, &below) else { continue };
-            if row.dir && !link { todo.push_back(row.name.clone()); }
-            if below.is_empty() || !has(row.file(), words) { continue; }
-            found.push(row);
-            total += 1;
-            if total == MOST { break 'all; }
+    while !todo.is_empty() && total < MOST {
+        let batch: Vec<String> = todo.drain(..todo.len().min(threads * 32)).collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut out = Vec::new();
+            while let Some((i, below)) = Some(next.fetch_add(1, Relaxed)).and_then(|i| Some((i, batch.get(i)?))) {
+                if stale() { break; }
+                out.push((i, look(path, below, words, stale)));
+            }
+            out
+        };
+        let mut read: Vec<_> = std::thread::scope(|s| {
+            let others: Vec<_> = (1..threads.min(batch.len())).map(|_| s.spawn(work)).collect();
+            let mut read = work();
+            for t in others { read.extend(t.join().unwrap_or_default()); }
+            read
+        });
+        if stale() { return; }
+        read.sort_unstable_by_key(|r| r.0);
+        for (_, (mut hits, folders)) in read {
+            hits.truncate(MOST - total);
+            total += hits.len();
+            found.extend(hits);
+            todo.extend(folders);
         }
         if !found.is_empty() && since.elapsed() > Duration::from_millis(200) {
             send(std::mem::take(&mut found), false);
@@ -211,5 +238,12 @@ mod tests {
         assert_eq!(run("gibt es nicht", false), (vec![], 1), "an empty search ends as well");
         assert_eq!(run("rechnung", true), (vec![], 0), "a new search ends the old one");
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    #[ignore = "reads the folder in FIND_IN and says how long a search takes"]
+    fn how_long_a_search_takes() {
+        let (at, mut n) = (Instant::now(), 0);
+        find(Path::new(&std::env::var("FIND_IN").unwrap()), &words("rechnung"), &|| at.elapsed().as_secs() > 45, |r, last| { n += r.len(); println!("{} ms: {n} {last}", at.elapsed().as_millis()); });
     }
 }
