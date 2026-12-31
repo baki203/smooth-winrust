@@ -124,8 +124,9 @@ pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
         let g = lock(sh);
         (g.jid, g.usn)
     };
+    let mut wait = 0;
     loop {
-        let rd = READ_USN_JOURNAL_DATA_V0 { StartUsn: usn, ReasonMask: mask, ReturnOnlyOnClose: 0, Timeout: 1, BytesToWaitFor: 1, UsnJournalID: jid };
+        let rd = READ_USN_JOURNAL_DATA_V0 { StartUsn: usn, ReasonMask: mask, ReturnOnlyOnClose: 0, Timeout: wait, BytesToWaitFor: wait, UsnJournalID: jid };
         let mut n = 0u32;
         let ok = unsafe {
             DeviceIoControl(h, FSCTL_READ_USN_JOURNAL, &rd as *const _ as _, size_of::<READ_USN_JOURNAL_DATA_V0>() as u32, buf.as_mut_ptr() as _, buf.len() as u32, &mut n, ptr::null_mut())
@@ -149,6 +150,9 @@ pub(crate) fn tail(drive: char, sh: &Mutex<Shared>) {
         }
         g.usn = usn;
         drop(g);
+        // Waiting inside the read wakes this thread for every record of the disk, also for those the mask leaves out (300 a
+        // second on a busy one). So it only waits there while the journal stands still.
+        wait = (from == usn) as u64;
         if caught_up(from, usn, buf.len()) {
             thread::sleep(GATHER);
         }

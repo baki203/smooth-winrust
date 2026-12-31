@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.9
+
+- WinRust comes back by itself within half a minute when another program ends it or switches off its start at sign-in.
+- While music plays, the sound bars take far less work from the computer. They rest when nobody has touched it for two minutes.
+- The hidden parts of WinRust and the file search wake up much less often.
+
 ## 0.11.8
 
 - The search in the dialog to open files goes through very large folders several times faster.

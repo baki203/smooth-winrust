@@ -159,6 +159,15 @@ impl Wave {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
         self.shapes.iter().try_for_each(|s| s.SetFillBrush(&b))
     }
+    /// Loudness of each bar, 0–1, at once. It comes often enough to look fluid by itself; an animation in between would keep
+    /// the whole screen being put together at its full rate for as long as something plays.
+    pub fn jump(&self, levels: &[f32; 5]) -> Result<()> {
+        for (n, v) in BAR.iter().zip(levels) {
+            self.props.StopAnimation(n)?;
+            self.props.InsertScalar(n, v.clamp(0.0, 1.0))?;
+        }
+        Ok(())
+    }
     /// Loudness of each bar, 0–1; it is reached in `time`.
     pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
         let c = self.props.Compositor()?;

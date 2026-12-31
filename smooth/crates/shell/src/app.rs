@@ -559,7 +559,7 @@ impl App {
             } else {
                 audio::stop_listening();
                 for s in &self.screens {
-                    s.levels(&[0.0; 5], Duration::from_millis(250));
+                    s.levels(None);
                 }
             }
         }
@@ -968,7 +968,7 @@ impl App {
             Msg::Levels(v) => {
                 st.levels = v;
                 for s in self.screens.iter().filter(|s| s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
+                    s.levels(Some(&v));
                 }
             }
             Msg::Sound(s) => {

@@ -6,6 +6,7 @@ use crate::autostart::{
 };
 use crate::dialogs::Dialogs;
 use crate::leftovers::Leftovers;
+use crate::newcomers::Newcomers;
 use crate::restarts::{PAUSE, Restarts};
 use crate::schedule;
 use crate::shell::{bar_up, dir, find_exe, find_explorer_exe, hotkey_loop, log, watch_stray_windows, wide};
@@ -139,6 +140,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let mut seen_procs = std::collections::HashSet::new();
     let mut leftovers = Leftovers::new(began);
     let mut dialogs = Dialogs::new(began);
+    let mut newcomers = Newcomers::default();
     loop {
         thread::sleep(Duration::from_secs(3));
         dialogs.keep();
@@ -193,8 +195,9 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         // unless it is only lent by Settings. Kill promptly (no long cooldown) so a stray never stays visible for more
         // than one 3 s poll tick; the tick itself bounds how often we act.
         if replace && killed && !winrust_common::settings::explorer_lent() {
-            let explorers = winrust_common::proc::shell_explorers();
+            let explorers = if newcomers.explorer() { winrust_common::proc::shell_explorers() } else { vec![] };
             if !explorers.is_empty() {
+                newcomers.forget(); // one that would not end is found again
                 log(&format!("stray shell explorer detected: {}", explorers.len()));
                 kill_shell_explorer();
             }

@@ -297,6 +297,8 @@ pub fn stop_listening() {
 }
 
 const N: usize = 1024;
+/// Nobody has touched anything for so long: the bars rest until somebody does.
+const AWAY: Duration = Duration::from_secs(120);
 fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
     unsafe {
         let output = OUTPUT.load(Relaxed);
@@ -318,7 +320,8 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
         let mut out = [0f32; BANDS];
         let mut quiet = 0;
         while LISTENING.load(Relaxed) == me && OUTPUT.load(Relaxed) == output {
-            std::thread::sleep(Duration::from_millis(33));
+            let away = crate::util::idle() > AWAY;
+            std::thread::sleep(Duration::from_millis(if away && quiet > 3 { 500 } else { 33 }));
             let mut any = false;
             while cap.GetNextPacketSize()? > 0 {
                 let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
@@ -332,7 +335,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
                 any |= n > 0 && !silent;
                 cap.ReleaseBuffer(n)?;
             }
-            let now = if any { bands(&ring, at, rate) } else { [0.0; BANDS] };
+            let now = if any && !away { bands(&ring, at, rate) } else { [0.0; BANDS] };
             for (o, n) in out.iter_mut().zip(now) {
                 // Up at once, down gently.
                 *o = if n > *o { *o + (n - *o) * 0.65 } else { *o * 0.80 + n * 0.20 };

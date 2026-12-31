@@ -15,6 +15,7 @@ mod autostart;
 mod dialogs;
 mod leftovers;
 mod lnk;
+mod newcomers;
 mod overlay;
 mod restarts;
 mod schedule;

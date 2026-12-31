@@ -239,7 +239,7 @@ pub(super) fn run() {
         update_remote_fg(GetForegroundWindow());
         quick::refresh();
         if show_bars() { announce(); } // apps already running re-add their icons to us
-        SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
+        SetTimer(hwnd, 1, if show_bars() { 1000 } else { 2000 }, None); // status poll; windows come from win_event
         if show_bars() { SetTimer(hwnd, LANG_TIMER, lang::LANG_FAST_MS, None); } // lang_ready slows it down when nothing needs the fast tick
         BAR.store(hwnd as isize, Relaxed);
         touchpad::listen(hwnd); // three-finger swipe down: Explorer's own does nothing while its taskbar is hidden
@@ -249,13 +249,13 @@ pub(super) fn run() {
             hist::init(hwnd); island::update(); dim::sync(hwnd); // clipboard history, Dynamic Island (when on), idle dimming
             bar_anim(hwnd); mac::welcome(); // the bar slides in; a first install of Oxid: its welcome page, once
         }
-        SetTimer(hwnd, 3, 250, None); // fullscreen watch
+        if show_bars() { SetTimer(hwnd, 3, 250, None); } // fullscreen watch; without a bar to hide the status poll is enough
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // Foreground includes our own popups, so opening Start or another panel dismisses the tray.
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x0003, 0x0003, null_mut(), Some(win_event), 0, 0, 0);
-        // Minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
-        // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick
-        for (a, b) in [(0x0016, 0x0017), (0x8000, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] {
+        // Minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS); without a bar only the first, browsers
+        // report dozens of the others a second. Not LOCATIONCHANGE: every caret move; a fullscreen switch comes as ABN_FULLSCREENAPP
+        for &(a, b) in &[(0x0016, 0x0017), (0x8000, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)][..if show_bars() { 4 } else { 1 }] {
             windows_sys::Win32::UI::Accessibility::SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, 2);
         }
         i18n::shortcuts::reload();

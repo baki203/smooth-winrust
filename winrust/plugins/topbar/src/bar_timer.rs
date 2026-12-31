@@ -63,6 +63,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
                 }
             }
         }
+        _ if wp == 3 && !show_bars() => _ = KillTimer(hwnd, 3),
         _ if wp == 3 => fs_update(hwnd),
         _ if wp == tray::hover::TIMER => tray::hover::show(hwnd),
         _ if wp == 44 => edge_watch(hwnd),
@@ -147,6 +148,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             if TICK.get().is_multiple_of(5) {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
+            if TICK.get().is_multiple_of(5) { crate::shell_guard::look(); }
             if TICK.get().is_multiple_of(30) {
                 i18n::shortcuts::reload(); // a safety net for a missed broadcast, kept off the hook thread
                 quiet::reload(); // the same

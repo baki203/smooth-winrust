@@ -598,9 +598,13 @@ impl Page {
         Ok(())
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+    /// Loudness of the bars; `None` lets them sink.
+    pub fn levels(&self, v: Option<&[f32; 5]>) {
         if let Some(w) = &self.wave {
-            let _ = w.2.set(v, time);
+            let _ = match v {
+                Some(v) => w.2.jump(v),
+                None => w.2.set(&[0.0; 5], Duration::from_millis(250)),
+            };
         }
     }
     pub fn has_wave(&self) -> bool {
