@@ -3,6 +3,10 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.10
+
+- The dialog to open files now also stands in for Windows' own in Edge, in programs that name no file types, and on a busy computer.
+
 ## 0.11.9
 
 - WinRust comes back by itself within half a minute when another program ends it or switches off its start at sign-in.

@@ -36,13 +36,19 @@ unsafe fn children(parent: HWND) -> Vec<HWND> {
 /// Meant to be seen; the dialog itself may not be on the screen yet.
 unsafe fn on(h: HWND) -> bool { unsafe { GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0 } }
 
-/// A control the program added: a choice that would go unseen behind our dialog.
-unsafe fn foreign_control(h: HWND) -> bool {
+/// A choice the program added, like the encoding of a text: it would go unseen behind our dialog and still decide what is
+/// written. A text or a button that only offers something else (Edge: "Upload from phone") decides nothing, and our dialog has
+/// a way back to this one.
+unsafe fn added_choice(h: HWND) -> bool {
     unsafe {
-        children(h).into_iter().filter(|&c| on(c)).any(|c| match class(c).as_str() {
-            "#32770" => children(c).into_iter().any(|c| on(c)),
-            "DUIViewWndClassName" | "WorkerW" | "ScrollBar" | "ToolbarWindow32" => false,
-            _ => { let id = GetDlgCtrlID(c); !OWN.contains(&id) && id != FOLDER }
+        children(h).into_iter().filter(|&c| on(c)).any(|c| {
+            if OWN.contains(&GetDlgCtrlID(c)) || GetDlgCtrlID(c) == FOLDER { return false; }
+            match class(c).as_str() {
+                "#32770" => added_choice(c),
+                "DUIViewWndClassName" | "WorkerW" | "ScrollBar" | "ToolbarWindow32" | "Static" => false,
+                "Button" => !matches!(GetWindowLongW(c, GWL_STYLE) & BS_TYPEMASK, BS_PUSHBUTTON | BS_DEFPUSHBUTTON | BS_OWNERDRAW | BS_GROUPBOX),
+                _ => true,
+            }
         })
     }
 }
@@ -139,8 +145,12 @@ unsafe fn dropdown(c: HWND) -> bool { unsafe { GetWindowLongW(c, GWL_STYLE) as u
 
 pub(super) unsafe fn look(h: HWND) -> Look {
     unsafe {
-        if !class_is(h, "#32770") || foreign_control(h) { return Look::No; }
-        match read(h) { Some(d) => Look::Ready(d), None => Look::NotYet }
+        if !class_is(h, "#32770") { return Look::No; }
+        match read(h) {
+            Some(d) if d.controls.mode == Mode::Save && added_choice(h) => Look::No,
+            Some(d) => Look::Ready(d),
+            None => Look::NotYet,
+        }
     }
 }
 
@@ -167,12 +177,14 @@ unsafe fn read(h: HWND) -> Option<Dialog> {
         };
         if name.is_null() { name = child(child(combo, w!("ComboBox")), w!("Edit")); }
         if name.is_null() || IsWindowEnabled(name) == 0 { return None; }
-        let (labels, kind) = if mode == Mode::Folder { (vec![], 0) } else {
+        // a program that names no types gets a dialog without their list
+        let (labels, kind) = if mode == Mode::Folder || types.is_null() { (vec![], 0) } else {
             if !class_is(types, "ComboBox") { return None; }
             (lines(types, super::ask(types, CB_GETCOUNT, 0, 0)?.min(500))?, super::ask(types, CB_GETCURSEL, 0, 0)?)
         };
-        // without types there is one row that shows everything
-        if mode != Mode::Folder && !labels.is_empty() && kind >= labels.len() { return None; }
+        // without types there is one row that shows everything, and nothing is chosen in their list (-1)
+        let kind = if labels.is_empty() { 0 } else { kind };
+        if !labels.is_empty() && kind >= labels.len() { return None; }
         let folder = if view.is_null() {
             let list = GetDlgItem(h, LOOK_IN);
             let at = super::ask(list, CB_GETCURSEL, 0, 0)?;

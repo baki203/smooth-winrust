@@ -31,11 +31,16 @@ unsafe fn ready(h: HWND) -> Option<Dialog> {
 
 unsafe fn read(h: HWND) -> Option<Dialog> {
     let start = Instant::now();
+    let mut bare = None;
     loop {
         match unsafe { look(h) } {
+            // no list of types: there is none, or it is still to come
+            Look::Ready(d) if d.controls.mode != Mode::Folder && d.controls.types.is_null()
+                && bare.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(250) => nap(),
             Look::Ready(d) => return Some(d),
             Look::No => return None,
-            Look::NotYet if start.elapsed() > Duration::from_millis(1000) => return None,
+            // on a busy computer Windows takes its time to fill it in
+            Look::NotYet if start.elapsed() > Duration::from_secs(4) => return None,
             Look::NotYet => nap(),
         }
     }

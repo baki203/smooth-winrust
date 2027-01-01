@@ -7,6 +7,27 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 unsafe extern "system" fn hook(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> usize { 0 }
 
+/// Adds a control of the program's own to its dialog, as Edge does with a button.
+unsafe fn add(h: HWND, m: u32, style: i32) -> usize {
+    if m == WM_INITDIALOG {
+        unsafe { CreateWindowExW(0, w!("BUTTON"), w!("Extra"), WS_CHILD | WS_VISIBLE | style as u32, 5, 5, 60, 20, GetParent(h), null_mut(), null_mut(), null()) };
+    }
+    0
+}
+unsafe extern "system" fn with_button(h: HWND, m: u32, _: WPARAM, _: LPARAM) -> usize { unsafe { add(h, m, BS_PUSHBUTTON) } }
+unsafe extern "system" fn with_box(h: HWND, m: u32, _: WPARAM, _: LPARAM) -> usize { unsafe { add(h, m, BS_AUTOCHECKBOX) } }
+
+/// A program that opens a file and names no types; `hook` adds something to its dialog.
+unsafe fn open(dir: &Path, hook: LPOFNHOOKPROC, save: bool) -> Option<PathBuf> {
+    let (dir, mut file) = (wide(dir.to_str().unwrap()), vec![0u16; 1024]);
+    let mut o = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32, lpstrFile: file.as_mut_ptr(), nMaxFile: 1024, lpstrInitialDir: dir.as_ptr(),
+        Flags: OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | if hook.is_some() { OFN_ENABLEHOOK } else { 0 }, lpfnHook: hook, ..Default::default()
+    };
+    if unsafe { if save { GetSaveFileNameW(&mut o) } else { GetOpenFileNameW(&mut o) } } == 0 { return None; }
+    Some(PathBuf::from(String::from_utf16_lossy(&file[..file.iter().position(|&c| c == 0).unwrap()])))
+}
+
 /// A program that saves "new" where the dialog says; also gives the file type chosen.
 unsafe fn save_as(dir: &Path, name: &str, flags: u32) -> Option<(PathBuf, u32)> { unsafe { save_for(null_mut(), dir, name, flags) } }
 
@@ -113,6 +134,45 @@ fn saves_through_ours_and_never_replaces_unasked() {
             t.join().unwrap();
             assert_eq!(fs::read_to_string(&old).unwrap(), "new", "{i}");
         }
+        // programs that name no types, and ones that add something of their own to the dialog
+        fs::write(root.join("nur.txt"), "x").unwrap();
+        let pick = || {
+            let h = ours();
+            SendDlgItemMessageW(h, 1004, WM_SETTEXT, 0, w!("nur.txt") as _);
+            press(h, IDOK);
+            let start = Instant::now();
+            while IsWindow(h) != 0 { assert!(start.elapsed().as_secs() < 10); thread::sleep(Duration::from_millis(5)); }
+            // the program must have its answer now: a dialog of Windows' left standing would wait for ever
+            thread::sleep(Duration::from_secs(3));
+            let left = FindWindowW(w!("#32770"), null());
+            if !left.is_null() { PostMessageW(left, WM_COMMAND, IDCANCEL as _, 0); }
+        };
+        for (what, hook) in [("no types", None), ("a button", Some(with_button as _)), ("a box to tick", Some(with_box as _))] {
+            let t = drive(pick);
+            assert_eq!(open(&root, hook, false), Some(root.join("nur.txt")), "opening, {what}");
+            t.join().unwrap();
+        }
+        let t = drive(|| press(ours(), IDCANCEL));
+        assert_eq!(open(&root, Some(with_button), true), None, "saving, a button");
+        t.join().unwrap();
+        // what is ticked there decides what is written: that stays Windows' own
+        let t = drive(|| {
+            let start = Instant::now();
+            loop {
+                let h = FindWindowW(w!("#32770"), null());
+                let mut alpha = 0;
+                let clear = GetLayeredWindowAttributes(h, null_mut(), &mut alpha, null_mut()) != 0 && alpha == 0;
+                if !h.is_null() && IsWindowVisible(h) != 0 && !clear && start.elapsed().as_millis() > 1500 {
+                    assert!(FindWindowW(w!("WinRust.OpenPicker"), null()).is_null());
+                    PostMessageW(h, WM_COMMAND, IDCANCEL as _, 0);
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 10);
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        assert_eq!(open(&root, Some(with_box), true), None, "saving, a box to tick");
+        t.join().unwrap();
         // a window put before our dialog must not bury it: its program takes no input meanwhile and would seem to hang
         let owner = CreateWindowExW(0, w!("STATIC"), w!("WinRustDialogOwner"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 1600, 900, null_mut(), null_mut(), null_mut(), null());
         let t = drive(|| {
