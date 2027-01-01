@@ -14,7 +14,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// How wide it is, in pixels on any screen: the region's steps are up to one pixel high.
 pub(crate) const WIDE: f32 = 1.5;
 
-struct Line { over: isize, h: HWND, under: HWND, _targets: [DesktopWindowTarget; 2], root: ContainerVisual, all: ShapeVisual, shade: SpriteVisual, shape: CompositionRoundedRectangleGeometry, stroke: CompositionSpriteShape }
+/// The line is four small shapes for the corners and plain strips between them. One shape as large as the window looks the
+/// same, but the window manager then mixes the whole window anew for every picture.
+struct Line {
+    over: isize, h: HWND, under: HWND, _targets: [DesktopWindowTarget; 2], root: ContainerVisual, shade: SpriteVisual,
+    shape: CompositionRoundedRectangleGeometry, corners: [(ShapeVisual, CompositionSpriteShape); 4],
+    sides: [SpriteVisual; 8], // top, bottom, left, right: the outer pixel, then the inner one
+    full: CompositionColorBrush, half: CompositionColorBrush,
+}
 
 /// How far the shadow's window reaches beyond the edge, in pixels.
 const REACH: i32 = 48;
@@ -26,6 +33,14 @@ impl Drop for Line {
 // not given back at the end, like the sheets
 thread_local!(static LINES: RefCell<ManuallyDrop<Vec<Line>>> = const { RefCell::new(ManuallyDrop::new(Vec::new())) });
 
+/// The straight parts of the line of a window of `w` x `h`, between corners of `far`: place and size, as in `Line::sides`.
+fn strips(w: f32, h: f32, far: f32) -> [(f32, f32, f32, f32); 8] {
+    let (long, high) = ((w - far * 2.0).max(0.0), (h - far * 2.0).max(0.0));
+    let at = |d: f32| [(far, d, long, 1.0), (far, h - 1.0 - d, long, 1.0), (d, far, 1.0, high), (w - 1.0 - d, far, 1.0, high)];
+    let ([a, b, c, d], [e, f, g, i]) = (at(0.0), at(1.0));
+    [a, b, c, d, e, f, g, i]
+}
+
 impl Line {
     fn new(over: HWND) -> Result<Line> {
         let c = maker()?;
@@ -34,11 +49,24 @@ impl Line {
         let made = (|| {
             let on = |w: HWND| unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(windows::Win32::Foundation::HWND(w), false) };
             let (target, below) = (on(h)?, on(under)?);
-            let (root, all, shape) = (c.CreateContainerVisual()?, c.CreateShapeVisual()?, c.CreateRoundedRectangleGeometry()?);
-            let stroke = c.CreateSpriteShapeWithGeometry(&shape)?;
-            stroke.SetStrokeThickness(WIDE)?;
-            all.Shapes()?.Append(&stroke)?;
-            root.Children()?.InsertAtTop(&all)?;
+            let (root, shape) = (c.CreateContainerVisual()?, c.CreateRoundedRectangleGeometry()?);
+            let (full, half, all) = (c.CreateColorBrush()?, c.CreateColorBrush()?, root.Children()?);
+            let corner = || -> Result<_> {
+                let (v, stroke) = (c.CreateShapeVisual()?, c.CreateSpriteShapeWithGeometry(&shape)?);
+                stroke.SetStrokeThickness(WIDE)?;
+                stroke.SetStrokeBrush(&full)?;
+                v.Shapes()?.Append(&stroke)?;
+                all.InsertAtTop(&v)?;
+                Ok((v, stroke))
+            };
+            let side = |brush: &CompositionColorBrush| -> Result<_> {
+                let v = c.CreateSpriteVisual()?;
+                v.SetBrush(brush)?;
+                all.InsertAtTop(&v)?;
+                Ok(v)
+            };
+            let corners = [corner()?, corner()?, corner()?, corner()?];
+            let sides = [side(&full)?, side(&full)?, side(&full)?, side(&full)?, side(&half)?, side(&half)?, side(&half)?, side(&half)?];
             target.SetRoot(&root)?;
             // the shape that throws the shadow has no picture of its own: nothing black can look out when it lags a step
             let shade = c.CreateSpriteVisual()?;
@@ -48,7 +76,7 @@ impl Line {
             soft.SetColor(Color { A: 112, R: 0, G: 0, B: 0 })?;
             shade.SetShadow(&soft)?;
             below.SetRoot(&shade)?;
-            Ok(Line { over: over as isize, h, under, _targets: [target, below], root, all, shade, shape, stroke })
+            Ok(Line { over: over as isize, h, under, _targets: [target, below], root, shade, shape, corners, sides, full, half })
         })();
         if made.is_err() { unsafe { DestroyWindow(h); DestroyWindow(under) }; }
         made
@@ -57,7 +85,7 @@ impl Line {
     fn place(&self, r: RECT, radius: i32, color: u32) -> Result<()> {
         let half = WIDE / 2.0;
         let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-        for v in [self.root.cast::<Visual>()?, self.all.cast()?] { v.SetSize(Vector2 { X: w, Y: h })?; }
+        self.root.SetSize(Vector2 { X: w, Y: h })?;
         let inset = radius as f32 * 0.5; // its square corners stay inside the round ones
         self.shade.SetOffset(Vector3 { X: REACH as f32 + inset, Y: REACH as f32 + inset, Z: 0.0 })?;
         self.shade.SetSize(Vector2 { X: (w - inset * 2.0).max(0.0), Y: (h - inset * 2.0).max(0.0) })?;
@@ -65,7 +93,20 @@ impl Line {
         self.shape.SetSize(Vector2 { X: w - WIDE, Y: h - WIDE })?;
         let round = (radius as f32 - half).max(0.0);
         self.shape.SetCornerRadius(Vector2 { X: round, Y: round })?;
-        self.stroke.SetStrokeBrush(&maker()?.CreateColorBrushWithColor(Color { A: 255, R: color as u8, G: (color >> 8) as u8, B: (color >> 16) as u8 })?)
+        let far = radius as f32;
+        for ((v, stroke), (x, y)) in self.corners.iter().zip([(0.0, 0.0), (w - far, 0.0), (0.0, h - far), (w - far, h - far)]) {
+            v.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
+            v.SetSize(Vector2 { X: far, Y: far })?;
+            stroke.SetOffset(Vector2 { X: -x, Y: -y })?;
+        }
+        for (v, (x, y, w, h)) in self.sides.iter().zip(strips(w, h, far)) {
+            v.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
+            v.SetSize(Vector2 { X: w, Y: h })?;
+        }
+        // the line covers the inner pixel by half
+        let tone = |a| Color { A: a, R: color as u8, G: (color >> 8) as u8, B: (color >> 16) as u8 };
+        self.full.SetColor(tone(255))?;
+        self.half.SetColor(tone((255.0 * (WIDE - 1.0) + 0.5) as u8))
     }
 }
 
@@ -123,5 +164,20 @@ fn the_line_is_made_and_taken_away() {
         gone(h);
         assert!(LINES.with(|l| l.borrow().is_empty()));
         DestroyWindow(h);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_strips_and_the_corners_leave_no_gap_and_do_not_overlap() {
+    let (w, h, far) = (100, 80, 28);
+    let strips = strips(w as f32, h as f32, far as f32);
+    for y in 0..h {
+        for x in 0..w {
+            let hit = strips.iter().filter(|s| (s.0..s.0 + s.2).contains(&(x as f32)) && (s.1..s.1 + s.3).contains(&(y as f32))).count();
+            let corner = (x < far || x >= w - far) && (y < far || y >= h - far);
+            let edge = x.min(y).min(w - 1 - x).min(h - 1 - y) < 2;
+            assert_eq!(hit, (edge && !corner) as usize, "{x} {y}");
+        }
     }
 }
