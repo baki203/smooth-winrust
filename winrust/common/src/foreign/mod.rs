@@ -184,10 +184,11 @@ fn own_line(h: HWND, cut: bool) {
     }
 }
 
-/// Programs like Discord give their line another colour when they come to the front or go from it.
+/// Programs like Discord give their line another colour when they come to the front or go from it. Others, made with pywebview,
+/// take their backdrop again at each change of a setting of Windows: it showed as a grey square behind the round corners.
 fn lines_away() {
     let all = CUT_HAD.with_borrow(|c| c.iter().map(|c| c.0).collect::<Vec<_>>());
-    for h in all { unsafe { set(h as HWND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE) }; }
+    for h in all { for (a, v) in [(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE), (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32)] { unsafe { set(h as HWND, a, v) }; } }
 }
 
 /// Every window gets back what it had before.
@@ -216,6 +217,10 @@ fn came(h: HWND) {
 
 /// When to look at the window in front again.
 const LATER: [(usize, u32); 2] = [(1, 250), (2, 1500)];
+
+fn later() {
+    for (id, ms) in LATER { unsafe { SetTimer(OWN.get() as HWND, id, ms, None) }; }
+}
 
 thread_local! {
     static OWN: Cell<isize> = const { Cell::new(0) }; // the window that hears of the style
@@ -250,7 +255,7 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, e: u32, h: HWND, object: i32, 
     if e == EVENT_SYSTEM_FOREGROUND {
         if NOW.get().1 { lines_away(); }
         // they may be later than this, and a window that was just made is not done yet: some programs take their time
-        for (id, ms) in LATER { unsafe { SetTimer(OWN.get() as HWND, id, ms, None) }; }
+        later();
     }
 }
 
@@ -258,6 +263,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     if m == style::msg() || m == WM_SETTINGCHANGE {
         if m == style::msg() { style::reload(); }
         all();
+        later(); // the programs hear of it too, and some answer only after this
         return 0;
     }
     if m == WM_TIMER {
@@ -312,6 +318,22 @@ mod tests {
         assert!(std::env::var_os("WINRUST_FOREIGN_TEST").is_some(), "not on the user's desktop");
         start();
         std::thread::sleep(std::time::Duration::from_secs(70));
+    }
+
+    #[test]
+    fn a_backdrop_a_program_takes_again_goes_away() {
+        unsafe {
+            let h = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("x").as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, null_mut(), null_mut(), null_mut(), std::ptr::null());
+            let now = || { let mut v = 9u32; DwmGetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE as u32, (&raw mut v).cast(), 4); v };
+            if set(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW as u32) { // not before Windows 11 22H2
+                CUT_HAD.with_borrow_mut(|c| c.push((h as isize, 0)));
+                assert_eq!(now(), DWMSBT_MAINWINDOW as u32);
+                lines_away();
+                assert_eq!(now(), DWMSBT_NONE as u32);
+                CUT_HAD.take();
+            }
+            DestroyWindow(h);
+        }
     }
 
     #[test]

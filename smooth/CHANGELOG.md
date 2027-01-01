@@ -3,6 +3,10 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.12
+
+- No more grey squares behind the round corners of programs that bring their own window backdrop.
+
 ## 0.11.11
 
 - Round corners on the windows of other programs look the same and take far less work from the computer, above all with many windows open.
