@@ -33,7 +33,7 @@ pub(super) use rows::{
 #[cfg(test)]
 pub(crate) use texts::{Days, friendly_day_in};
 pub(crate) use texts::{date_text, days_ago, days_now, friendly_date, friendly_date_in, friendly_day, line_glyph, size_text, type_text};
-pub(super) use select::{apply_selection, list_view, reload, select_paths, selected, set_selection};
+pub(super) use select::{Kept, apply_selection, list_view, refresh, reload, select_paths, selected, set_selection, take_out};
 pub(crate) use select::small_columns;
 pub(super) use winrust_common::files::name_key;
 

@@ -83,16 +83,51 @@ fn recycle_paths(h: HWND, paths: &[PathBuf], asked: bool) -> (bool, Option<Histo
 /// shell through the operation's progress sink; WM_JOB records the undo and reloads.
 pub(crate) fn delete_in_background(h: HWND, paths: &[PathBuf]) {
     let Some(asked) = ask_delete::confirm(h, paths) else { return };
-    if !jobs::recycle_delete(h as isize, paths.to_vec(), asked) { super::run::warn_busy(h); }
+    DELETES.with_borrow_mut(|q| q.push((paths.to_vec(), asked)));
+    if next_deletes(h) { take_out(h, paths); } // gone at once, as the user sees it; what could not be deleted comes back with WM_JOB
+}
+
+thread_local! {
+    /// Deletes waiting for the running job, and whether the user was asked: one job runs at a time.
+    static DELETES: std::cell::RefCell<Vec<(Vec<PathBuf>, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The waiting deletes that go into one job: all that were confirmed in the same way as the first.
+fn take_deletes(q: &mut Vec<(Vec<PathBuf>, bool)>) -> Option<(Vec<PathBuf>, bool)> {
+    let asked = q.first()?.1;
+    Some((q.extract_if(.., |d| d.1 == asked).flat_map(|d| d.0).collect(), asked))
+}
+
+/// Starts the waiting deletes unless a job is running; its WM_JOB calls this again. False = they could not be started.
+pub(crate) fn next_deletes(h: HWND) -> bool {
+    if jobs::busy() { return true; }
+    let Some((paths, asked)) = DELETES.with_borrow_mut(take_deletes) else { return true };
+    let started = jobs::recycle_delete(h as isize, paths, asked);
+    if !started { super::run::warn_busy(h); }
+    started
+}
+
+#[cfg(test)]
+#[test]
+fn waiting_deletes_go_into_one_job_unless_they_were_confirmed_differently() {
+    let p = |n: &str| vec![PathBuf::from(n)];
+    let mut q = vec![(p("a"), true), (p("b"), false), (p("c"), true)];
+    assert_eq!(take_deletes(&mut q), Some((vec!["a".into(), "c".into()], true)));
+    assert_eq!(take_deletes(&mut q), Some((p("b"), false)));
+    assert_eq!(take_deletes(&mut q), None);
 }
 
 /// The last window closed while files are still being deleted: the process stays until they are done.
 pub(crate) fn wait_for_deletes() {
     jobs::set_paused(false);
-    while jobs::busy() {
-        // The message loop has exited. A new conflict can no longer get a reply.
-        if jobs::progress().is_some_and(|p| p.notice.is_some()) { jobs::cancel(); }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    loop {
+        while jobs::busy() {
+            // The message loop has exited. A new conflict can no longer get a reply.
+            if jobs::progress().is_some_and(|p| p.notice.is_some()) { jobs::cancel(); }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        next_deletes(ptr::null_mut());
+        if !jobs::busy() { return; }
     }
 }
 

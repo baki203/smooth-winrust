@@ -215,6 +215,25 @@ pub(super) fn reset_thumbs() {
     THUMB_ICONS.with_borrow_mut(|m| m.clear());
 }
 
+/// The folder is loaded again: a picture already made goes with its file (`rows`) while the file is as it was, else every reload
+/// blanks the view and makes all of them anew. False = not possible, `reset_thumbs` starts over.
+pub(super) fn carry_thumbs(rows: &mut [Row], grouped: bool) -> bool {
+    let (made, himl, ok) = ST.with_borrow(|st| {
+        let made: std::collections::HashMap<(String, u64, u64), i32> = st.rows.iter().chain(st.hidden.iter().flatten())
+            .filter(|r| r.thumb >= 0).map(|r| ((r.name.clone(), r.time, r.size), r.thumb)).collect();
+        (made, if grouped { st.ghiml } else { st.himl }, st.thumbs && st.grouped_icons == grouped)
+    });
+    let n = if himl == 0 { 0 } else { unsafe { ImageList_GetImageCount(himl as _) } };
+    // pictures of files that changed or went stay in the list unused: start over before they pile up
+    if !ok || made.is_empty() || n as usize > 2 * rows.len() + 64 { return false; }
+    wm::LISTING.bump(); // pictures under way come back by row number
+    forget_asked();
+    for r in rows.iter_mut().filter(|r| !r.hdr) {
+        r.thumb = made.get(&(r.name.clone(), r.time, r.size)).copied().filter(|&i| i < n).unwrap_or(-2);
+    }
+    true
+}
+
 #[test]
 fn folder_sizes_walk_yields_between_directories_and_drops_cancelled_walks() {
     let root = env::temp_dir().join(format!("rx-totals-{}", std::process::id()));

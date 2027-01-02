@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.13
+
+File manager:
+
+- Deleting no longer takes the keyboard away. The row goes at once, and the arrows, F2 and Delete go on from the same place instead of jumping to the top.
+- Files can be deleted one after the other without waiting. The progress window only shows up when something takes longer than half a second.
+- Pictures no longer vanish and come back whenever a file in their folder is deleted, added or changed.
+- Back and Forward bring back the chosen files too, not only the place in the list.
+- A download that finishes right after a file was renamed shows up in the list.
+
 ## 0.11.12
 
 - No more grey squares behind the round corners of programs that bring their own window backdrop.

@@ -215,7 +215,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 select_paths(&done.made);
                 if let Some(e) = done.err { warn(h, &e); }
                 if let Some(seq) = done.cut { actions::cut_arrived(seq); }
-                actions::drain_queued(h); // a paste that waited for this job
+                actions::drain_queued(h); undo::next_deletes(h); // what waited for this job
                 0
             }
             WM_NAV => {

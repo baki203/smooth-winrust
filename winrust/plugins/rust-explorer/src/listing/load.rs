@@ -1,7 +1,7 @@
 //! rust-explorer: icon group headers, loading folder rows, and row-diff tests.
 
 use super::rows::{changed_at, maybe_auto_calc_folder_sizes, rows_of};
-use super::select::list_view;
+use super::select::{Kept, list_view};
 use super::{folder_path, group_by, group_titles, insert_headers};
 use crate::*;
 #[cfg(test)]
@@ -167,7 +167,8 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
     // before the rows change: anything below may repaint the list, and a picture asked for then under the old
     // listing's number was dropped on arrival while its row stayed "asked", blank until Refresh
-    reset_thumbs();
+    let kept = (same && !desk()).then(Kept::of_list);
+    if kept.is_none() || !finding::carry_thumbs(&mut rows, grouped_icons) { reset_thumbs(); }
     if !same { cancel_dir_sizes(); }
     let (list, main_list, glist, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { t.set_dir(dir.clone()); }
@@ -206,6 +207,7 @@ pub(super) fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
         put(list, LVM_DELETEALLITEMS, 0, 0);
         put(list, LVM_SETITEMCOUNT, n, 0);
     }
+    if let Some(kept) = kept { kept.put_back(); }
     unsafe { InvalidateRect(list, ptr::null(), 0) }; // one full repaint: no row of the folder or tab we left stays on screen
     if !desk() { unsafe { ui::status_dirty(h) }; } // the count, the selection and the order of the rows that are here now
     if let Some(child) = (!desk()).then(|| came_from(&from, &dir)).flatten() {

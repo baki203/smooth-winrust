@@ -38,7 +38,7 @@ The file manager, Recycle Bin and desktop. `main.rs` wires modules, re-exports s
 | `places.rs` | wallpaper, the saved window place and where the desktop icons may go. |
 | `power.rs` | The shut-down box behind Alt+F4 on the desktop (#189). |
 | `preview.rs` | A bigger picture next to the pointer while it rests on a picture or a video (#139). |
-| `progress/` | Windows 11 style file-operation progress dialog and `panel.rs`. |
+| `progress/` | Windows 11 style file-operation progress dialog; `panel.rs` its questions, `front.rs` when it comes up (0.6 s, at once for a question) and that it leaves the keyboard alone. |
 | `recycle/` | rust-explorer --bin: the Recycle Bin window (reads `$Recycle.Bin\<SID>\$I*`). |
 | `rowicons.rs` | the icons of the file list: the general icon at once, a file's own read by a background thread. |
 | `sh/` | Shell COM integration: file ops, portable/MTP, clipboard/thumbs, context menu, drag-and-drop (`mod.rs`, `portable.rs`, `fileop.rs`, `rename_sink.rs`, `clip.rs`, `menu_util.rs`, `menu.rs`, `drop_util.rs`, `drop.rs`, `tab_drop.rs`). |

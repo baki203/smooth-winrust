@@ -6,7 +6,6 @@
 use super::folder_path;
 use super::load::{load_rows, show_folder};
 use super::rows::{rows_changed_from, rows_sorted};
-use super::select::{selected, selection_indices};
 use crate::*;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 
@@ -133,6 +132,25 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
     if started.is_err() { BUSY.store(false, Relaxed); }
 }}
 
+/// Whether the folder holds just what the list shows, in whatever order: a renamed file keeps its place until the next sort.
+fn same_items(fresh: &[Row]) -> bool {
+    ST.with_borrow(|st| {
+        let shown: std::collections::HashSet<&str> = st.rows.iter().filter(|r| !r.hdr).chain(st.hidden.iter().flatten()).map(|r| r.name.as_str()).collect();
+        shown.len() == fresh.len() && fresh.iter().all(|r| shown.contains(r.name.as_str()))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn a_rename_does_not_hide_what_else_happened() {
+    let row = |name: &str| Row { name: name.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 };
+    let old = ST.with_borrow_mut(|st| std::mem::replace(&mut st.rows, vec![row("z new.txt"), row("b.txt")])); // renamed from a.txt, still in its place
+    assert!(same_items(&[row("b.txt"), row("z new.txt")]));
+    assert!(!same_items(&[row("b.txt"), row("download.zip"), row("z new.txt")]));
+    assert!(!same_items(&[row("b.txt"), row("a.txt")]));
+    ST.with_borrow_mut(|st| st.rows = old);
+}
+
 fn sorted_by() -> (usize, bool) { (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed)) }
 
 unsafe fn changed(h: HWND, mut c: Changed) { unsafe {
@@ -141,8 +159,10 @@ unsafe fn changed(h: HWND, mut c: Changed) { unsafe {
     if c.now == SEEN_CHANGE.get() { return; }
     if ABSORB_POLLS.get() > 0 { // our own rename's folder time landing late: take it, do not reload
         ABSORB_POLLS.set(ABSORB_POLLS.get() - 1);
-        SEEN_CHANGE.set(c.now);
-        return;
+        if same_items(&c.rows) { // else something else came or went in the same moment: a finished download must show up
+            SEEN_CHANGE.set(c.now);
+            return;
+        }
     }
     // not under a drag, an open menu or a name box: the next tick
     let list = ST.with_borrow(|st| st.list);
@@ -157,15 +177,7 @@ unsafe fn changed(h: HWND, mut c: Changed) { unsafe {
         SEEN_CHANGE.set(c.now);
         return;
     }
-    // Only enumerate selected items when we actually need to replace the rows.
-    let paths = selected().2;
     load_rows(h, c.dir, c.now, c.rows);
-    let (list, again) = ST.with_borrow(|st| (st.list, selection_indices(&st.dir, &st.rows, &paths)));
-    for i in again {
-        let mut item: LVITEMW = std::mem::zeroed();
-        (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
-        put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
-    }
 }}
 
 #[cfg(test)]

@@ -4,6 +4,8 @@
 //! Pause / Resume and Cancel buttons. It sits in the taskbar like any top-level window, opens above the foreground
 //! window (new operations stack in order) and closes itself shortly after the job completes.
 use super::*;
+mod front;
+use front::{bring_to_front, reveal};
 mod panel;
 use panel::{Action, Panel};
 mod paint;
@@ -17,10 +19,9 @@ use windows_sys::Win32::{
         CreateWindowExW, DefWindowProcW, DestroyWindow,
         MSG, GetMessageW, PostQuitMessage, TranslateMessage, DispatchMessageW, WM_KEYDOWN,
         IsWindow, KillTimer, LoadCursorW, LoadIconW, PostMessageW, RegisterClassW, SetTimer, ShowWindow, SetWindowTextW,
-        SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WNDCLASSW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+        SystemParametersInfoW, WNDCLASSW, SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
         WM_PAINT, WM_TIMER, WM_LBUTTONDOWN, WM_MOUSEMOVE, WS_CAPTION, WS_EX_APPWINDOW,
-        WS_OVERLAPPED, WS_SYSMENU, IDC_ARROW, SPI_GETWORKAREA, HWND_TOPMOST, HWND_NOTOPMOST,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE,
+        WS_OVERLAPPED, WS_SYSMENU, IDC_ARROW, SPI_GETWORKAREA,
     }},
 };
 
@@ -55,19 +56,11 @@ thread_local! {
     static SNAP: RefCell<Option<Snap>> = const { RefCell::new(None) };
     static HOVER: Cell<Action> = const { Cell::new(Action::None) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    static HIDDEN_SINCE: Cell<Option<Instant>> = const { Cell::new(None) }; // the window is made but not shown yet
     static DONE_AT: Cell<Option<Instant>> = const { Cell::new(None) }; // when the job finished and the countdown to close began
 }
 
-/// Raises the dialog in front of the current foreground window. A plain SetForegroundWindow from a background process can
-/// be refused by the foreground lock (the dialog would open at the bottom of the stack), so it briefly goes topmost and
-/// back — that keeps the stacking order natural, newest window on top, without leaving it always-on-top.
-unsafe fn bring_to_front(h: HWND) {
-    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-    SetForegroundWindow(h);
-}
-
-/// Show the dialog for a new job. Resets the completed state and brings the window to the front.
+/// Makes the dialog for a new job; `reveal` shows it. One still on screen from the job before goes on with this one.
 pub(super) unsafe fn show(what: &str) -> bool {
     let old_snap = SNAP.replace(Some(Snap { what: what.to_string(), current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, failed: false, cancelled: false, paused: false, speed: 0, eta: None, panel: None }));
     HOVER.set(Action::None);
@@ -77,8 +70,10 @@ pub(super) unsafe fn show(what: &str) -> bool {
         SetTimer(old, TIMER, 120, None);
         if old_snap.is_some_and(|s| s.panel.is_some()) { panel::resize(old, false); }
         SetWindowTextW(old, w(what).as_ptr());
-        ShowWindow(old, SW_SHOW);
-        bring_to_front(old);
+        if HIDDEN_SINCE.get().is_none() {
+            ShowWindow(old, SW_SHOWNOACTIVATE);
+            bring_to_front(old, false);
+        }
         InvalidateRect(old, ptr::null(), 0);
         return true; // the timer keeps running during the completed state
     }
@@ -101,8 +96,7 @@ pub(super) unsafe fn show(what: &str) -> bool {
     ui::dialog_frame(hw, "\u{E8C8}");
     ui::dark_title(hw);
     if SetTimer(hw, TIMER, 120, None) == 0 { DestroyWindow(hw); return false; }
-    winrust_common::glass::appear(hw, SW_SHOW);
-    bring_to_front(hw);
+    HIDDEN_SINCE.set(Some(Instant::now()));
     true
 }
 
@@ -198,10 +192,16 @@ unsafe fn tick(hw: HWND) -> bool {
 /// Refreshes the dialog from the job: repaints when anything changed, and once the job is over closes the window when
 /// the short completed state has been shown (a one-shot timer wakes it at that moment instead of polling).
 unsafe fn refresh(hw: HWND) {
+    let asked = SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.panel.is_some()));
     if tick(hw) {
         InvalidateRect(hw, ptr::null(), 0);
     }
-    if SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.done)) {
+    if !SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.done)) {
+        reveal(hw);
+        // a question that comes up later needs the keyboard too
+        if !asked && SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.panel.is_some())) { bring_to_front(hw, true); }
+    } else {
+        if HIDDEN_SINCE.take().is_some() { DestroyWindow(hw); return; } // over before anybody saw it
         let since = match DONE_AT.get() {
             Some(t) => t,
             None => {
@@ -278,6 +278,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRES
             KillTimer(hw, TIMER);
             WINDOW.store(0, Ordering::Relaxed);
             SNAP.replace(None);
+            HIDDEN_SINCE.set(None);
             DONE_AT.set(None);
             0
         }
